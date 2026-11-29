@@ -33,6 +33,8 @@ const PLAYER_HP_COLOR = Color("#2ecc71")
 const ENEMY_HP_COLOR = Color("#e74c3c")
 const GOLD = Color("#f1c40f")
 const XP_COLOR = Color("#5dade2")
+const CREATOR_NAME = "Nathan Rose"   # shown in the credits and on the title screen
+const CREDITS_SPEED = 45.0            # pixels per second the credits scroll
 const PANEL_WIDTH = 300           # character panel on the right side of the screen
 const PANEL_MARGIN = 20
 const ENEMY_TURN_DELAY = 0.35  # seconds before enemies act
@@ -93,7 +95,7 @@ const ENEMY_TYPES = {
 			"summon_every": 3},
 	# Secret boss: moves and attacks like a Queen, drawn black with a gold outline
 	"black_queen": {"name": "Black Queen", "piece": "queen",
-			"hp": 100, "str": 20, "def": 9, "hp+": 12, "str+": 2.5, "def+": 1.0,
+			"hp": 90, "str": 16, "def": 6, "hp+": 12, "str+": 2.0, "def+": 0.5,
 			"color": Color("#1a1a1a"), "outline": Color("#f1c40f")},
 }
 const SECRET_LEVEL = -1        # level index used for the secret boss
@@ -183,6 +185,11 @@ var reward_lines: Array = []   # shown on the victory screen
 var popups: Array = []         # floating damage numbers
 var checkmate = false          # beat the final level (King)
 var confetti: Array = []
+var secret_victory = false     # just beat the Black Queen
+var embers: Array = []         # rising gold embers on the secret victory screen
+var splats: Array = []         # gold paint splash behind the secret victory title
+var crown_earned = false       # Gold Crown reward for beating the Black Queen
+var credits_scroll = 0.0
 var deaths: Array = []         # death animations in progress
 var show_danger = true
 var show_help = false
@@ -227,6 +234,7 @@ func new_game():
 	cleared.clear()
 	defeats = 0
 	secret_unlocked = false
+	crown_earned = false
 	fight_started = false
 	load_level(0)
 
@@ -241,6 +249,9 @@ func go_to_title():
 
 
 func handle_title_key(key: Key) -> bool:
+	if key == KEY_K:
+		show_credits()
+		return true
 	if key == KEY_S and has_save and secret_unlocked:
 		load_progress()
 		load_level(SECRET_LEVEL)
@@ -266,7 +277,7 @@ func handle_title_key(key: Key) -> bool:
 func save_progress():
 	var data = {
 		"char_level": char_level, "xp": xp, "cleared": cleared.keys(),
-		"defeats": defeats, "secret_unlocked": secret_unlocked,
+		"defeats": defeats, "secret_unlocked": secret_unlocked, "crown_earned": crown_earned,
 		"fight_in_progress": fight_started and not in_secret(),
 	}
 	var file = FileAccess.open(SAVE_PATH, FileAccess.WRITE)
@@ -293,6 +304,7 @@ func load_progress() -> bool:
 		cleared[int(index)] = true
 	defeats = int(data.get("defeats", 0))
 	secret_unlocked = bool(data.get("secret_unlocked", false))
+	crown_earned = bool(data.get("crown_earned", false))
 	if not cleared.has(FINAL_LEVEL):
 		secret_unlocked = false  # fixes saves that unlocked it early (before level 10 existed)
 	if data.get("fight_in_progress", false):
@@ -425,6 +437,9 @@ func reset_level():
 	deaths.clear()
 	checkmate = false
 	confetti.clear()
+	secret_victory = false
+	embers.clear()
+	splats.clear()
 	if in_secret():
 		log_message("SECRET BATTLE: %s" % level_name)
 	else:
@@ -533,7 +548,13 @@ func win_level():
 		start_confetti()
 
 	if in_secret():
-		reward_lines.append("You defeated the Black Queen!")
+		secret_victory = true
+		if not crown_earned:
+			crown_earned = true
+			reward_lines.append("REWARD: the Gold Crown! Your Queen now wears gold.")
+		reward_lines.append("Press C to roll the credits")
+		start_embers()
+		make_splats()
 	elif current_level == FINAL_LEVEL and defeats == 0 and not secret_unlocked:
 		secret_unlocked = true
 		reward_lines.append("FLAWLESS BADGE EARNED: you cleared every level without being defeated!")
@@ -999,6 +1020,14 @@ func _process(delta):
 		update_confetti(delta)
 		animating = true
 
+	if secret_victory and state == "won":
+		update_embers(delta)
+		animating = true
+
+	if state == "credits":
+		credits_scroll += CREDITS_SPEED * delta
+		animating = true
+
 	if not deaths.is_empty():
 		for death in deaths:
 			death["age"] += delta
@@ -1007,6 +1036,82 @@ func _process(delta):
 
 	if animating:
 		queue_redraw()
+
+
+# Gold embers drifting upward on the secret victory screen
+func start_embers():
+	embers.clear()
+	var screen = get_viewport_rect().size
+	for i in 70:
+		embers.append({
+			"pos": Vector2(randf() * screen.x, randf_range(0, screen.y)),
+			"speed": randf_range(25, 70),
+			"wobble": randf() * TAU,
+			"size": randf_range(1.5, 3.5),
+			"color": GOLD if i % 3 else Color("#ff9f43"),
+		})
+
+
+func update_embers(delta: float):
+	var screen_h = get_viewport_rect().size.y
+	for e in embers:
+		e["wobble"] += delta * 2.0
+		e["pos"] += Vector2(sin(e["wobble"]) * 12.0, -e["speed"]) * delta
+		if e["pos"].y < -10:
+			e["pos"] = Vector2(e["pos"].x, screen_h + 10)  # loop back to the bottom
+
+
+func draw_embers():
+	var screen_h = get_viewport_rect().size.y
+	for e in embers:
+		var color: Color = e["color"]
+		color.a = clampf(e["pos"].y / screen_h, 0.0, 1.0)  # fade as they rise
+		draw_circle(-position + e["pos"], e["size"], color)
+
+
+# A graffiti-style gold paint splash behind the secret victory title
+func make_splats():
+	splats.clear()
+	var screen = get_viewport_rect().size
+	var center = Vector2(screen.x / 2, screen.y / 2 - 90)
+	# Main splash: a lumpy, spiky blob
+	var blob = PackedVector2Array()
+	var points = 48
+	for i in points:
+		var a = TAU * i / points
+		var r = 1.0 + randf_range(-0.08, 0.18)
+		if randf() < 0.2:
+			r += randf_range(0.2, 0.45)  # occasional spike
+		blob.append(center + Vector2(cos(a) * 330 * r, sin(a) * 75 * r))
+	splats.append({"kind": "poly", "points": blob})
+	# Drips running down from the bottom edge
+	for i in 7:
+		var x = center.x + randf_range(-260, 260)
+		var length = randf_range(30, 90)
+		splats.append({"kind": "drip", "x": x, "top": center.y + 50, "length": length,
+			"width": randf_range(5, 10)})
+	# Flecks of paint around the splash
+	for i in 18:
+		var a = randf() * TAU
+		var dist = randf_range(1.15, 1.6)
+		splats.append({"kind": "dot", "pos": center + Vector2(cos(a) * 330 * dist, sin(a) * 85 * dist),
+			"size": randf_range(3, 9)})
+
+
+func draw_splats():
+	draw_set_transform(-position, 0.0)
+	var paint = Color("#c9a227")
+	for sp in splats:
+		match sp["kind"]:
+			"poly":
+				draw_colored_polygon(sp["points"], paint)
+			"drip":
+				var rect = Rect2(Vector2(sp["x"] - sp["width"] / 2, sp["top"]), Vector2(sp["width"], sp["length"]))
+				draw_rect(rect, paint)
+				draw_circle(Vector2(sp["x"], sp["top"] + sp["length"]), sp["width"] * 0.7, paint)
+			"dot":
+				draw_circle(sp["pos"], sp["size"], paint)
+	draw_set_transform(Vector2.ZERO, 0.0)
 
 
 # Gold, white and purple confetti for the Checkmate screen
@@ -1238,6 +1343,62 @@ func draw_death(death: Dictionary):
 #  Drawing
 # =====================================================================
 
+# =====================================================================
+#  Credits
+# =====================================================================
+
+func show_credits():
+	credits_scroll = 0.0
+	state = "credits"
+	queue_redraw()
+
+
+# Each line: [text, font size, color]
+func credits_lines() -> Array:
+	var dim = Color(1, 1, 1, 0.55)
+	var lines = [
+		["PAWN'S PROMOTION", 52, GOLD],
+		["A chess tactics RPG", 20, dim],
+		["", 40, dim],
+		["Created by", 18, dim],
+		[CREATOR_NAME, 34, Color.WHITE],
+		["", 30, dim],
+		["Game design, programming and testing", 18, dim],
+		[CREATOR_NAME, 24, Color.WHITE],
+		["", 30, dim],
+		["Made with", 18, dim],
+		["Godot Engine", 26, Color.WHITE],
+		["", 50, dim],
+		["Thanks for playing!", 40, GOLD],
+		["", 80, dim],
+		["Godot Engine license", 16, dim],
+	]
+	# Godot's MIT license asks games to include its license text
+	for license_line in Engine.get_license_text().split("\n"):
+		lines.append([license_line, 12, Color(1, 1, 1, 0.4)])
+	return lines
+
+
+func draw_credits(font: Font):
+	var screen = get_viewport_rect().size
+	var top_left = -position
+	draw_rect(Rect2(top_left, screen), Color("#0d0c10"))
+	var y = screen.y - credits_scroll
+	var total = 0.0
+	for line in credits_lines():
+		var gap = line[1] * 1.6
+		if line[0] != "" and y > -40 and y < screen.y + 40:
+			draw_string(font, top_left + Vector2(0, y), line[0],
+				HORIZONTAL_ALIGNMENT_CENTER, screen.x, line[1], line[2])
+		y += gap
+		total += gap
+	# Start over once everything has scrolled past
+	if credits_scroll > total + screen.y:
+		credits_scroll = 0.0
+	draw_string(font, top_left + Vector2(0, screen.y - 14), "Press any key to return",
+		HORIZONTAL_ALIGNMENT_RIGHT, screen.x - 16, 13, Color(1, 1, 1, 0.35))
+
+
 func draw_title_screen(font: Font):
 	var screen = get_viewport_rect().size
 	var top_left = -position
@@ -1246,7 +1407,10 @@ func draw_title_screen(font: Font):
 
 	# A Pawn on the left, the Queen it becomes on the right
 	draw_piece("pawn", top_left + Vector2(cx - 110, 170), PLAYER_COLOR, OUTLINE_COLOR)
-	draw_piece("queen", top_left + Vector2(cx + 110, 170), GOLD, OUTLINE_COLOR)
+	if crown_earned:
+		draw_piece("queen", top_left + Vector2(cx + 110, 170), Color("#1a1a1a"), GOLD)
+	else:
+		draw_piece("queen", top_left + Vector2(cx + 110, 170), GOLD, OUTLINE_COLOR)
 	draw_string(font, top_left + Vector2(0, 182), ">>>",
 		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 28, Color(1, 1, 1, 0.5))
 
@@ -1254,6 +1418,9 @@ func draw_title_screen(font: Font):
 		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 64, GOLD)
 	draw_string(font, top_left + Vector2(0, 330), "A chess tactics RPG",
 		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 22, Color(1, 1, 1, 0.7))
+	if crown_earned:
+		draw_string(font, top_left + Vector2(0, 362), "The Black Queen has been defeated",
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 18, GOLD)
 
 	var y = 420
 	if has_save:
@@ -1281,8 +1448,15 @@ func draw_title_screen(font: Font):
 	else:
 		draw_string(font, top_left + Vector2(0, y), "Press Enter to start",
 			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
-	draw_string(font, top_left + Vector2(0, screen.y - 40), "H = How to Play",
+	draw_string(font, top_left + Vector2(0, screen.y - 44), "H = How to Play    K = Credits",
 		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 18, Color(1, 1, 1, 0.6))
+	draw_string(font, top_left + Vector2(0, screen.y - 18), "Created by " + CREATOR_NAME,
+		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 14, Color(1, 1, 1, 0.4))
+
+
+# With the Gold Crown, the player's Queen is trimmed in gold
+func player_outline() -> Color:
+	return GOLD if crown_earned and player_rank() == "queen" else OUTLINE_COLOR
 
 
 func draw_piece(type: String, center: Vector2, fill: Color, outline: Color):
@@ -1380,7 +1554,7 @@ func draw_character_panel(font: Font):
 	draw_rect(portrait, Color(0, 0, 0, 0.45))
 	draw_rect(portrait, GOLD, false, 2.0)
 	draw_set_transform(portrait.get_center() + Vector2(0, -4), 0.0, Vector2(2.6, 2.6))
-	draw_piece(player_rank(), Vector2.ZERO, PLAYER_COLOR, OUTLINE_COLOR)
+	draw_piece(player_rank(), Vector2.ZERO, PLAYER_COLOR, player_outline())
 	draw_set_transform(Vector2.ZERO, 0.0)
 	draw_string(font, portrait.position + Vector2(0, portrait.size.y - 8), "placeholder art",
 		HORIZONTAL_ALIGNMENT_CENTER, portrait.size.x, 12, Color(1, 1, 1, 0.35))
@@ -1423,6 +1597,9 @@ func draw_character_panel(font: Font):
 	y += 40
 	draw_string(font, Vector2(x, y), next_promotion_text(),
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.75))
+	if crown_earned:
+		y += 26
+		draw_string(font, Vector2(x, y), "GOLD CROWN", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, GOLD)
 	var tag = ""
 	var tag_color = GOLD
 	if has_flawless_badge():
@@ -1453,7 +1630,8 @@ const HELP_LINES = [
 	["Red-tinted enemy: in range. Click it to attack.", ""],
 	["Green outlines: squares you can attack right now.", "green"],
 	["Red outlines: squares enemies can attack right now. Avoid them!", "red"],
-	["Press Space to end your turn early. Then every enemy moves and attacks.", ""],
+	["End your turn early with the End Turn button, Space, or a right-click.", ""],
+	["Then every enemy moves and attacks.", ""],
 	["", ""],
 	["Win levels to earn XP (replayed levels give 50%). Level up to get stronger.", ""],
 	["Promotions: Knight at Lv 4, Bishop at Lv 8, Rook at Lv 12, Queen at Lv 15.", "gold"],
@@ -1501,6 +1679,10 @@ func draw_help(font: Font):
 func _draw():
 	var font = ThemeDB.fallback_font
 
+	if state == "credits":
+		draw_credits(font)
+		return
+
 	if state == "title":
 		draw_title_screen(font)
 		if show_help:
@@ -1534,7 +1716,7 @@ func _draw():
 					draw_rect(cell_rect(enemy["pos"]), ATTACK_HIGHLIGHT)
 
 	# Player
-	draw_piece(player_rank(), cell_center(player_pos), PLAYER_COLOR, OUTLINE_COLOR)
+	draw_piece(player_rank(), cell_center(player_pos), PLAYER_COLOR, player_outline())
 	draw_hp_bar(player_pos, player_hp, max_hp(), PLAYER_HP_COLOR)
 
 	# Enemies
@@ -1559,10 +1741,20 @@ func _draw():
 	]
 	if state == "enemy_turn":
 		line2 = "Turn %d    Enemy turn..." % turn_number
-	var help = "Space = end turn    R = restart    T = outlines on/off    H = how to play    Esc = menu"
+	var help = "Space / right-click = end turn    R = restart    T = outlines    H = how to play    Esc = menu"
 	draw_string(font, Vector2(0, -80), line1, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color.WHITE)
 	draw_string(font, Vector2(0, -50), line2, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
 	draw_string(font, Vector2(0, -22), help, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.65))
+
+	# End Turn button
+	if state == "player_turn" or state == "enemy_turn":
+		var button = end_turn_button_rect()
+		var can_click = state == "player_turn"
+		draw_rect(button, Color(GOLD, 0.9) if can_click else Color(1, 1, 1, 0.15))
+		draw_rect(button, Color(0, 0, 0, 0.6), false, 2.0)
+		draw_string(font, button.position + Vector2(0, 24), "End Turn",
+			HORIZONTAL_ALIGNMENT_CENTER, button.size.x, 18,
+			OUTLINE_COLOR if can_click else Color(1, 1, 1, 0.4))
 
 	draw_character_panel(font)
 
@@ -1593,26 +1785,40 @@ func _draw():
 		var screen = get_viewport_rect().size
 		var top_left = -position
 		var mid_y = screen.y / 2
-		draw_rect(Rect2(top_left, screen), Color(0, 0, 0, 0.7))
+		var secret_win = secret_victory and state == "won"
+		draw_rect(Rect2(top_left, screen), Color(0, 0, 0, 0.88 if secret_win else 0.7))
 		if checkmate and state == "won":
 			draw_confetti()
+		if secret_win:
+			draw_embers()
+			draw_splats()
 
 		var title = "VICTORY!" if state == "won" else "DEFEATED"
 		var title_color = GOLD if state == "won" else ENEMY_HP_COLOR
 		var title_size = 56
+		var title_outline = Color(0, 0, 0, 0.8)
 		if checkmate and state == "won":
 			title = "CHECKMATE!"
 			title_size = 72
+		if secret_win:
+			# Graffiti style: black letters with a light gold edge on the gold splash
+			title = "THE BLACK QUEEN HAS FALLEN"
+			title_size = 50
+			title_color = Color("#111111")
+			title_outline = Color("#f7dc6f")
 		draw_string_outline(font, top_left + Vector2(0, mid_y - 70), title,
-			HORIZONTAL_ALIGNMENT_CENTER, screen.x, title_size, 8, Color(0, 0, 0, 0.8))
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x, title_size, 8, title_outline)
 		draw_string(font, top_left + Vector2(0, mid_y - 70), title,
 			HORIZONTAL_ALIGNMENT_CENTER, screen.x, title_size, title_color)
 
 		var text_y = mid_y - 25
+		if secret_win:
+			text_y = mid_y + 15  # leave room for the paint splash and drips
 		if state == "won":
 			for line in reward_lines:
 				var highlight = (line.begins_with("PROMOTED") or line.begins_with("FLAWLESS")
-						or line.begins_with("SECRET") or line.begins_with("You defeated the King"))
+						or line.begins_with("SECRET") or line.begins_with("You defeated the King")
+						or line.begins_with("REWARD"))
 				var line_color = GOLD if highlight else Color.WHITE
 				draw_string(font, top_left + Vector2(0, text_y), line,
 					HORIZONTAL_ALIGNMENT_CENTER, screen.x, 24, line_color)
@@ -1662,6 +1868,14 @@ func _draw():
 # =====================================================================
 
 func _unhandled_input(event):
+	# Any key or click leaves the credits
+	if state == "credits":
+		var any_key = event is InputEventKey and event.pressed and not event.echo
+		var any_click = event is InputEventMouseButton and event.pressed
+		if any_key or any_click:
+			go_to_title()
+		return
+
 	# Any key or click closes the How to Play screen
 	if show_help:
 		var key_press = event is InputEventKey and event.pressed and not event.echo
@@ -1679,16 +1893,33 @@ func _unhandled_input(event):
 		return
 
 	if event.is_action_pressed("ui_accept"):
-		if pending_confirm != "":
-			pending_confirm = ""
-			queue_redraw()
-			return
-		mark_fight_started()
-		end_player_turn()
+		try_end_turn()
 		return
 
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		handle_click(cell_from_position(to_local(event.position)))
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			try_end_turn()  # right-click anywhere ends the turn
+		elif event.button_index == MOUSE_BUTTON_LEFT:
+			var local = to_local(event.position)
+			if end_turn_button_rect().has_point(local):
+				try_end_turn()
+			else:
+				handle_click(cell_from_position(local))
+
+
+# Space, right-click or the End Turn button
+func try_end_turn():
+	if pending_confirm != "":
+		pending_confirm = ""  # cancels a pending restart/menu instead
+		queue_redraw()
+		return
+	mark_fight_started()
+	end_player_turn()
+
+
+# Button in the top-right corner above the board
+func end_turn_button_rect() -> Rect2:
+	return Rect2(Vector2(board_width * TILE_SIZE - 170, -74), Vector2(170, 36))
 
 
 # Returns true if the key was used
@@ -1742,6 +1973,10 @@ func handle_key(key: Key) -> bool:
 			if state == "player_turn":
 				abandon_fight()
 			reset_level()
+		return true
+
+	if state == "won" and key == KEY_C and secret_victory:
+		show_credits()
 		return true
 
 	if state == "won" and key == KEY_N:
