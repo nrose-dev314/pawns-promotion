@@ -1,0 +1,20 @@
+{
+	"name": "Crossfire",
+	"xp": 240,
+	"layout": [
+		"..######..",
+		".#.####.#.",
+		"##########",
+		"##########",
+		".#.####.#.",
+		"..######.."
+	],
+	"player_start": [4, 3],
+	"enemies": [
+		{ "type": "bishop", "pos": [2, 0] },
+		{ "type": "bishop", "pos": [7, 5] },
+		{ "type": "knight", "pos": [9, 2] },
+		{ "type": "pawn", "pos": [0, 3] },
+		{ "type": "pawn", "pos": [5, 0] }
+	]
+}

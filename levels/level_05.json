@@ -1,0 +1,19 @@
+{
+	"name": "The Long Diagonal",
+	"xp": 210,
+	"layout": [
+		"#######...",
+		"########..",
+		"##########",
+		"##########",
+		"..########",
+		"...#######"
+	],
+	"player_start": [1, 2],
+	"enemies": [
+		{ "type": "bishop", "pos": [8, 4] },
+		{ "type": "knight", "pos": [9, 3] },
+		{ "type": "pawn", "pos": [4, 0] },
+		{ "type": "pawn", "pos": [5, 5] }
+	]
+}

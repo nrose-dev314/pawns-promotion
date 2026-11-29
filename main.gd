@@ -5,7 +5,10 @@ extends Node2D
 #  Controls: click yellow = move, click red = attack,
 #            Space/Enter = end turn, R = restart level.
 #  End screens: N = next level, R = replay, 1-9 = pick an unlocked level.
-#  Debug builds only: U = instant level up (for testing promotions).
+#  T = toggle danger zone, Esc = back to title screen.
+#  Title screen: C = continue, N = new game.
+#  Progress autosaves after every victory (user://save.json).
+#  Debug builds only: U = instant level up, Delete = erase save.
 # =====================================================================
 
 # ---------- Display ----------
@@ -23,11 +26,24 @@ const ENEMY_HP_COLOR = Color("#e74c3c")
 const GOLD = Color("#f1c40f")
 const ENEMY_TURN_DELAY = 0.35  # seconds before enemies act
 const MAX_MESSAGES = 5
+const SAVE_PATH = "user://save.json"
+const DANGER_COLOR = Color(0.9, 0.1, 0.1, 0.45)   # where enemies can attack
+const REACH_COLOR = Color(0.1, 0.75, 0.2, 0.5)    # where you can attack
+const POPUP_TIME = 0.9         # seconds a damage number stays on screen
+const SHAKE_TIME = 0.35        # seconds an enemy shakes after a critical hit
+const SHAKE_STRENGTH = 7.0     # pixels side to side (up/down is half this)
+const SLICE_CHANCE = 0.2       # normal kills: 20% slice in half, 80% fall over
+const DEATH_TIME = {"fall": 0.75, "slice": 0.85, "crumble": 1.0}
+const CRUMBLE_DELAY = 0.18     # crit kills shake briefly before crumbling
+const GRAVITY = 700.0
 
 # ---------- Directions ----------
 const ORTHOGONAL = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
 const DIAGONAL = [Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
+# Knights hit anywhere within the L: 1 or 2 squares straight, or the L's end square
 const KNIGHT_OFFSETS = [
+	Vector2i(0, 1), Vector2i(0, 2), Vector2i(0, -1), Vector2i(0, -2),
+	Vector2i(1, 0), Vector2i(2, 0), Vector2i(-1, 0), Vector2i(-2, 0),
 	Vector2i(1, 2), Vector2i(2, 1), Vector2i(2, -1), Vector2i(1, -2),
 	Vector2i(-1, -2), Vector2i(-2, -1), Vector2i(-2, 1), Vector2i(-1, 2),
 ]
@@ -74,9 +90,12 @@ const PIECE_SHAPES = {
 		BASE,
 	],
 	"bishop": [
-		["circle", Vector2(0, -24), 3.5],
-		["circle", Vector2(0, -10), 10.0],
-		["poly", [Vector2(-7, -2), Vector2(7, -2), Vector2(13, 16), Vector2(-13, 16)]],
+		["circle", Vector2(0, -30), 3.0],
+		["poly", [Vector2(0, -29), Vector2(6, -22), Vector2(9, -14), Vector2(8, -7),
+				Vector2(-8, -7), Vector2(-9, -14), Vector2(-6, -22)]],
+		["rect", Vector2(-10, -7), Vector2(20, 4)],
+		["poly", [Vector2(-7, -3), Vector2(7, -3), Vector2(13, 16), Vector2(-13, 16)]],
+		["slit", Vector2(-1, -22), Vector2(5, -13), 2.0],
 		BASE,
 	],
 	"rook": [
@@ -119,9 +138,15 @@ var enemies: Array = []        # each enemy is a Dictionary
 var has_moved = false
 var has_attacked = false
 var turn_number = 1
-var state = "player_turn"      # player_turn, enemy_turn, won, lost
+var state = "title"            # title, player_turn, enemy_turn, won, lost
 var messages: Array = []
 var reward_lines: Array = []   # shown on the victory screen
+var popups: Array = []         # floating damage numbers
+var deaths: Array = []         # death animations in progress
+var show_danger = true
+var show_help = false
+var has_save = false
+var confirm_new_game = false
 
 
 func _ready():
@@ -130,7 +155,93 @@ func _ready():
 	if level_count == 0:
 		push_error("No level files found. Expected res://levels/level_01.json")
 		return
+	has_save = load_progress()
+	state = "title"
+	queue_redraw()
+
+
+# =====================================================================
+#  Title screen
+# =====================================================================
+
+func continue_game():
+	load_progress()
+	load_level(first_unfinished_level())
+	log_message("Progress loaded: Lv %d %s" % [char_level, player_rank().capitalize()])
+
+
+func new_game():
+	show_help = true  # show How to Play at the start of every new game
+	if FileAccess.file_exists(SAVE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
+	has_save = false
+	char_level = 1
+	xp = 0
+	cleared.clear()
 	load_level(0)
+
+
+func go_to_title():
+	has_save = FileAccess.file_exists(SAVE_PATH)
+	confirm_new_game = false
+	popups.clear()
+	deaths.clear()
+	state = "title"
+	queue_redraw()
+
+
+func handle_title_key(key: Key) -> bool:
+	var start_key = key == KEY_ENTER or key == KEY_SPACE
+	if has_save and (key == KEY_C or start_key):
+		continue_game()
+		return true
+	if key == KEY_N or (not has_save and start_key):
+		if has_save and not confirm_new_game:
+			confirm_new_game = true  # ask before erasing a save
+			queue_redraw()
+		else:
+			new_game()
+		return true
+	return false
+
+
+# =====================================================================
+#  Saving (autosave after every victory)
+# =====================================================================
+
+func save_progress():
+	var data = {"char_level": char_level, "xp": xp, "cleared": cleared.keys()}
+	var file = FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if file == null:
+		push_error("Could not write save file")
+		return
+	file.store_string(JSON.stringify(data))
+	has_save = true
+
+
+func load_progress() -> bool:
+	if not FileAccess.file_exists(SAVE_PATH):
+		return false
+	var file = FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if file == null:
+		return false
+	var data = JSON.parse_string(file.get_as_text())
+	if typeof(data) != TYPE_DICTIONARY:
+		return false
+	char_level = clampi(int(data.get("char_level", 1)), 1, MAX_LEVEL)
+	xp = maxi(0, int(data.get("xp", 0)))
+	cleared.clear()
+	for index in data.get("cleared", []):
+		cleared[int(index)] = true
+	return true
+
+
+# The first level not yet cleared (or the last level if all are cleared)
+func first_unfinished_level() -> int:
+	for i in level_count:
+		if not cleared.has(i):
+			return i
+	return level_count - 1
 
 
 # =====================================================================
@@ -189,6 +300,8 @@ func reset_level():
 	state = "player_turn"
 	messages.clear()
 	reward_lines.clear()
+	popups.clear()
+	deaths.clear()
 	log_message("Level %d: %s" % [current_level + 1, level_name])
 	queue_redraw()
 
@@ -261,6 +374,8 @@ func win_level():
 	reward_lines.clear()
 	reward_lines.append("+%d XP %s" % [reward, "(first clear)" if first_clear else "(replay, 50%)"])
 	reward_lines.append_array(gain_xp(reward))
+	save_progress()
+	reward_lines.append("Progress saved")
 
 
 func debug_level_up():
@@ -424,6 +539,11 @@ func player_attack(cell: Vector2i):
 		if n > 0:
 			damage = maxi(1, roundi(damage / 2.0))  # pierced targets take half
 		enemy["hp"] -= damage
+		if crit:
+			enemy["shake"] = SHAKE_TIME
+			add_popup(enemy["pos"], "-%d!" % damage, GOLD)
+		else:
+			add_popup(enemy["pos"], "-%d" % damage, Color.WHITE)
 		var text = "You hit %s for %d" % [enemy["name"], damage]
 		if crit and n == 0:
 			text += " (CRITICAL!)"
@@ -436,7 +556,9 @@ func player_attack(cell: Vector2i):
 	defeated.sort()
 	defeated.reverse()
 	for index in defeated:
-		log_message("%s defeated!" % enemies[index]["name"])
+		var enemy = enemies[index]
+		log_message("%s defeated!" % enemy["name"])
+		start_death(enemy, crit)
 		enemies.remove_at(index)
 	if enemies.is_empty():
 		win_level()
@@ -486,6 +608,71 @@ func attack_positions(type: String) -> Array:
 			var cell = Vector2i(x, y)
 			if can_move_to(cell) and can_attack_from(cell, type):
 				result.append(cell)
+	return result
+
+
+# Squares an enemy of this type standing on `pos` could attack.
+# `ignore` is the enemy's real square, so it doesn't block its own lines.
+func attacked_cells(pos: Vector2i, type: String, ignore: Vector2i) -> Array:
+	var cells = []
+	match type:
+		"pawn":
+			for d in DIAGONAL:
+				cells.append(pos + d)
+		"knight":
+			for d in KNIGHT_OFFSETS:
+				cells.append(pos + d)
+		"bishop":
+			cells = ray_cells(pos, DIAGONAL, ignore)
+		"rook":
+			cells = ray_cells(pos, ORTHOGONAL, ignore)
+		"queen":
+			cells = ray_cells(pos, DIAGONAL, ignore)
+			cells.append_array(ray_cells(pos, ORTHOGONAL, ignore))
+	var result = []
+	for cell in cells:
+		if is_tile(cell):
+			result.append(cell)
+	return result
+
+
+# Squares along each direction until blocked by an enemy (lines pass over gaps)
+func ray_cells(pos: Vector2i, dirs: Array, ignore: Vector2i) -> Array:
+	var cells = []
+	for dir in dirs:
+		var cell = pos + dir
+		while in_bounds(cell):
+			cells.append(cell)
+			if cell != ignore and enemy_index_at(cell) != -1:
+				break
+			cell += dir
+	return cells
+
+
+# Red outlines: squares enemies can attack from where they stand right now
+func danger_cells() -> Array:
+	var danger = {}
+	for enemy in enemies:
+		for cell in attacked_cells(enemy["pos"], enemy["type"], enemy["pos"]):
+			danger[cell] = true
+	return danger.keys()
+
+
+# Green outlines: squares the player can attack from where they stand
+func player_reach_cells() -> Array:
+	var reach = {}
+	for offset in player_single_offsets():
+		reach[player_pos + offset] = true
+	for rule in player_line_attacks():
+		for dir in rule[0]:
+			var cell = player_pos + dir
+			while in_bounds(cell):  # lines pierce enemies and pass over gaps
+				reach[cell] = true
+				cell += dir
+	var result = []
+	for cell in reach.keys():
+		if is_tile(cell):
+			result.append(cell)
 	return result
 
 
@@ -545,6 +732,7 @@ func run_enemy_turn():
 		if can_attack_from(enemy["pos"], enemy["type"]):
 			var damage = calc_damage(enemy["strength"], defense())
 			player_hp -= damage
+			add_popup(player_pos, "-%d" % damage, ENEMY_HP_COLOR)
 			log_message("%s hits you for %d" % [enemy["name"], damage])
 			if player_hp <= 0:
 				player_hp = 0
@@ -577,14 +765,281 @@ func start_player_turn():
 	if regen > 0 and player_hp < max_hp():
 		var healed = mini(regen, max_hp() - player_hp)
 		player_hp += healed
+		add_popup(player_pos, "+%d" % healed, PLAYER_HP_COLOR)
 		log_message("You regenerate %d HP" % healed)
 	state = "player_turn"
 	queue_redraw()
 
 
 # =====================================================================
+#  Floating damage numbers
+# =====================================================================
+
+func add_popup(cell: Vector2i, text: String, color: Color):
+	# Stack numbers that land on the same square at the same moment
+	var stacked = 0
+	for p in popups:
+		if p["cell"] == cell and p["age"] < 0.05:
+			stacked += 1
+	popups.append({"cell": cell, "text": text, "color": color, "age": 0.0, "offset": stacked * 18})
+
+
+func _process(delta):
+	var animating = false
+
+	if not popups.is_empty():
+		for p in popups:
+			p["age"] += delta
+		popups = popups.filter(func(p): return p["age"] < POPUP_TIME)
+		animating = true
+
+	for enemy in enemies + deaths:
+		if enemy.get("shake", 0.0) > 0.0:
+			enemy["shake"] = maxf(0.0, enemy["shake"] - delta)
+			animating = true
+
+	if not deaths.is_empty():
+		for death in deaths:
+			death["age"] += delta
+		deaths = deaths.filter(func(d): return d["age"] < DEATH_TIME[d["kind"]])
+		animating = true
+
+	if animating:
+		queue_redraw()
+
+
+# Side-to-side shake with a smaller up-and-down bounce, fading out over time
+func shake_offset(enemy: Dictionary) -> Vector2:
+	var remaining = enemy.get("shake", 0.0)
+	if remaining <= 0.0:
+		return Vector2.ZERO
+	var strength = SHAKE_STRENGTH * (remaining / SHAKE_TIME)
+	var t = SHAKE_TIME - remaining
+	return Vector2(sin(t * 70.0) * strength, cos(t * 55.0) * strength * 0.5)
+
+
+# =====================================================================
+#  Death animations
+#    crumble - killed by a critical hit: shakes, then breaks into falling chunks
+#    slice   - 20% of normal kills: cut diagonally, top half slides off
+#    fall    - 80% of normal kills: tips over and fades
+# =====================================================================
+
+func start_death(enemy: Dictionary, crit: bool):
+	var death = enemy  # reuse the enemy's data (type, pos, shake)
+	death["age"] = 0.0
+	if crit:
+		death["kind"] = "crumble"
+		death["chunks"] = make_chunks(enemy["type"])
+	elif randf() < SLICE_CHANCE:
+		death["kind"] = "slice"
+		death["cut"] = Vector2(1, -0.45).normalized()  # direction of the cut line
+	else:
+		death["kind"] = "fall"
+		death["dir"] = 1.0 if randf() < 0.5 else -1.0  # fall left or right
+	deaths.append(death)
+
+
+# The piece's outline as polygons (circles and rectangles converted), centered on 0,0
+func piece_polygons(type: String, size_mult: float) -> Array:
+	var k = TILE_SIZE / 64.0 * size_mult
+	var polys = []
+	for part in PIECE_SHAPES[type]:
+		match part[0]:
+			"circle":
+				polys.append(circle_polygon(part[1] * k, part[2] * k))
+			"rect":
+				var p: Vector2 = part[1] * k
+				var sz: Vector2 = part[2] * k
+				polys.append(PackedVector2Array([p, p + Vector2(sz.x, 0), p + sz, p + Vector2(0, sz.y)]))
+			"poly":
+				var pts = PackedVector2Array()
+				for v in part[1]:
+					pts.append(v * k)
+				polys.append(pts)
+	return polys
+
+
+func circle_polygon(c: Vector2, r: float, segments: int = 16) -> PackedVector2Array:
+	var pts = PackedVector2Array()
+	for i in segments:
+		var a = TAU * i / segments
+		pts.append(c + Vector2(cos(a), sin(a)) * r)
+	return pts
+
+
+# Keeps only the parts of the polygons inside `clip`
+func clip_to(polys: Array, clip: PackedVector2Array) -> Array:
+	var result = []
+	for poly in polys:
+		for piece in Geometry2D.intersect_polygons(poly, clip):
+			if polygon_area(piece) > 1.0:  # skip tiny slivers that can't be drawn
+				result.append(piece)
+	return result
+
+
+func polygon_area(poly: PackedVector2Array) -> float:
+	var area = 0.0
+	for i in poly.size():
+		var a = poly[i]
+		var b = poly[(i + 1) % poly.size()]
+		area += a.x * b.y - b.x * a.y
+	return absf(area) / 2.0
+
+
+# A big rectangle covering one side of a line through `point` along `dir`
+func half_plane(point: Vector2, dir: Vector2, side: float) -> PackedVector2Array:
+	var normal = Vector2(dir.y, -dir.x) * side
+	return PackedVector2Array([
+		point - dir * 200, point + dir * 200,
+		point + dir * 200 + normal * 200, point - dir * 200 + normal * 200,
+	])
+
+
+# Breaks the piece into small square chunks, each with its own velocity and spin
+func make_chunks(type: String) -> Array:
+	var chunks = []
+	var polys = piece_polygons(type, 1.0)
+	var size = 9.0 * TILE_SIZE / 64.0
+	var y = -28.0 * TILE_SIZE / 64.0
+	while y < 26.0 * TILE_SIZE / 64.0:
+		var x = -20.0 * TILE_SIZE / 64.0
+		while x < 20.0 * TILE_SIZE / 64.0:
+			var cell = PackedVector2Array([
+				Vector2(x, y), Vector2(x + size, y), Vector2(x + size, y + size), Vector2(x, y + size),
+			])
+			var pieces = clip_to(polys, cell)
+			if not pieces.is_empty():
+				var mid = Vector2(x + size / 2, y + size / 2)
+				# Store chunk shapes relative to their own middle so they can spin
+				var local = []
+				for poly in pieces:
+					var moved = PackedVector2Array()
+					for v in poly:
+						moved.append(v - mid)
+					local.append(moved)
+				chunks.append({
+					"polys": local,
+					"mid": mid,
+					"vel": Vector2(mid.x * 3.0 + randf_range(-30, 30), randf_range(-150, -40)),
+					"spin": randf_range(-8.0, 8.0),
+				})
+			x += size
+		y += size
+	return chunks
+
+
+func faded(color: Color, alpha: float) -> Color:
+	var c = color
+	c.a = alpha
+	return c
+
+
+func draw_polys(polys: Array, fill: Color, edge: Color):
+	for poly in polys:
+		if poly.size() >= 3:
+			draw_colored_polygon(poly, fill)
+			var closed = poly.duplicate()
+			closed.append(poly[0])
+			draw_polyline(closed, edge, 1.5)
+
+
+func draw_death(death: Dictionary):
+	var age: float = death["age"]
+	var total: float = DEATH_TIME[death["kind"]]
+	var center = cell_center(death["pos"])
+	var type: String = death["type"]
+
+	match death["kind"]:
+		"fall":
+			# Tip over around the base, then fade once it hits the ground
+			var tip_time = 0.45
+			var t = minf(age / tip_time, 1.0)
+			var angle = death["dir"] * PI / 2 * t * t  # speeds up as it falls
+			var alpha = 1.0 if age < tip_time else 1.0 - (age - tip_time) / (total - tip_time)
+			var base = Vector2(0, 23 * TILE_SIZE / 64.0)
+			draw_set_transform(center + base, angle)
+			draw_piece(type, -base, faded(ENEMY_COLOR, alpha), faded(OUTLINE_COLOR, alpha))
+
+		"slice":
+			var cut: Vector2 = death["cut"]
+			var pivot = Vector2(0, -2)
+			var top = clip_to(piece_polygons(type, 1.0), half_plane(pivot, cut, 1.0))
+			var bottom = clip_to(piece_polygons(type, 1.0), half_plane(pivot, cut, -1.0))
+			var slide = clampf((age - 0.12) / 0.4, 0.0, 1.0)
+			var alpha = clampf(1.0 - (age - 0.5) / (total - 0.5), 0.0, 1.0)
+			var fill = faded(ENEMY_COLOR, alpha)
+			var edge = faded(OUTLINE_COLOR, alpha)
+			# Bottom half stays put
+			draw_set_transform(center, 0.0)
+			draw_polys(bottom, fill, edge)
+			# Top half slides along the cut and drops a little
+			var offset = cut * 16.0 * slide + Vector2(0, 10.0 * slide * slide)
+			draw_set_transform(center + offset, 0.35 * slide)
+			draw_polys(top, fill, edge)
+			# Quick white slash across the piece
+			if age < 0.25:
+				draw_set_transform(center, 0.0)
+				var slash_alpha = 1.0 - age / 0.25
+				draw_line(pivot - cut * 30, pivot + cut * 30, Color(1, 1, 1, slash_alpha), 3.0)
+
+		"crumble":
+			if age < CRUMBLE_DELAY:
+				# Shake in one piece first
+				draw_piece(type, center + shake_offset(death), ENEMY_COLOR, OUTLINE_COLOR)
+			else:
+				var t = age - CRUMBLE_DELAY
+				var alpha = clampf(1.0 - t / (total - CRUMBLE_DELAY), 0.0, 1.0)
+				for chunk in death["chunks"]:
+					var pos = center + chunk["mid"] + chunk["vel"] * t + Vector2(0, GRAVITY * t * t / 2)
+					draw_set_transform(pos, chunk["spin"] * t)
+					draw_polys(chunk["polys"], faded(ENEMY_COLOR, alpha), faded(OUTLINE_COLOR, alpha))
+
+	draw_set_transform(Vector2.ZERO, 0.0)  # back to normal drawing
+
+
+# =====================================================================
 #  Drawing
 # =====================================================================
+
+func draw_title_screen(font: Font):
+	var screen = get_viewport_rect().size
+	var top_left = -position
+	var cx = screen.x / 2
+	draw_rect(Rect2(top_left, screen), Color("#1e1e1e"))
+
+	# A Pawn on the left, the Queen it becomes on the right
+	draw_piece("pawn", top_left + Vector2(cx - 110, 170), PLAYER_COLOR, OUTLINE_COLOR)
+	draw_piece("queen", top_left + Vector2(cx + 110, 170), GOLD, OUTLINE_COLOR)
+	draw_string(font, top_left + Vector2(0, 182), ">>>",
+		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 28, Color(1, 1, 1, 0.5))
+
+	draw_string(font, top_left + Vector2(0, 290), "PAWN'S PROMOTION",
+		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 64, GOLD)
+	draw_string(font, top_left + Vector2(0, 330), "A chess tactics RPG",
+		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 22, Color(1, 1, 1, 0.7))
+
+	var y = 420
+	if has_save:
+		var info = "C = Continue    (Lv %d %s, %d of %d levels cleared)" % [
+			char_level, player_rank().capitalize(), cleared.size(), level_count,
+		]
+		draw_string(font, top_left + Vector2(0, y), info,
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
+		y += 44
+		draw_string(font, top_left + Vector2(0, y), "N = New Game",
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
+		if confirm_new_game:
+			y += 40
+			draw_string(font, top_left + Vector2(0, y),
+				"Press N again to erase your save and start over",
+				HORIZONTAL_ALIGNMENT_CENTER, screen.x, 20, ENEMY_HP_COLOR)
+	else:
+		draw_string(font, top_left + Vector2(0, y), "Press Enter to start",
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
+	draw_string(font, top_left + Vector2(0, screen.y - 40), "H = How to Play",
+		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 18, Color(1, 1, 1, 0.6))
+
 
 func draw_piece(type: String, center: Vector2, fill: Color, outline: Color):
 	_draw_piece_shape(type, center, 1.12, outline, outline)  # slightly bigger = outline
@@ -606,6 +1061,9 @@ func _draw_piece_shape(type: String, c: Vector2, size_mult: float, color: Color,
 				draw_colored_polygon(points, color)
 			"detail":
 				draw_circle(c + part[1] * k, part[2] * k, detail_color)
+			"slit":
+				if size_mult == 1.0:  # only on the fill pass
+					draw_line(c + part[1] * k, c + part[2] * k, detail_color, part[3] * k)
 
 
 func draw_hp_bar(cell: Vector2i, hp: int, max_value: int, color: Color):
@@ -617,8 +1075,66 @@ func draw_hp_bar(cell: Vector2i, hp: int, max_value: int, color: Color):
 	draw_rect(Rect2(back.position, Vector2(width * ratio, 4)), color)
 
 
+const HELP_LINES = [
+	["HOW TO PLAY", "title"],
+	["Defeat every enemy piece on the board to win the level.", ""],
+	["", ""],
+	["Each turn you get one move and one attack, in either order.", ""],
+	["Yellow squares: where you can move. Click one to move there.", ""],
+	["Red-tinted enemy: in range. Click it to attack.", ""],
+	["Green outlines: squares you can attack right now.", "green"],
+	["Red outlines: squares enemies can attack right now. Avoid them!", "red"],
+	["Press Space to end your turn early. Then every enemy moves and attacks.", ""],
+	["", ""],
+	["Win levels to earn XP (replays give 50%). Level up to get stronger.", ""],
+	["Promotions: Knight at Lv 4, Bishop at Lv 8, Rook at Lv 12, Queen at Lv 15.", "gold"],
+	["Each rank adds new attacks. Bishops, Rooks and Queens hit whole lines.", ""],
+	["", ""],
+	["Space = end turn   R = restart   T = outlines   H = this help   Esc = menu", "dim"],
+	["Press any key or click to close", "dim"],
+]
+
+
+func draw_help(font: Font):
+	var screen = get_viewport_rect().size
+	var top_left = -position
+	draw_rect(Rect2(top_left, screen), Color(0, 0, 0, 0.8))
+	var panel = Rect2(top_left + Vector2(screen.x / 2 - 420, 55), Vector2(840, 540))
+	draw_rect(panel, Color("#262626"))
+	draw_rect(panel, GOLD, false, 2.0)
+
+	var y = panel.position.y + 55
+	for entry in HELP_LINES:
+		var text: String = entry[0]
+		var size = 18
+		var color = Color.WHITE
+		match entry[1]:
+			"title":
+				size = 32
+				color = GOLD
+			"green":
+				color = Color("#5fd38a")
+			"red":
+				color = Color("#ff7b6b")
+			"gold":
+				color = GOLD
+			"dim":
+				size = 15
+				color = Color(1, 1, 1, 0.6)
+		if text != "":
+			draw_string(font, Vector2(panel.position.x, y), text,
+				HORIZONTAL_ALIGNMENT_CENTER, panel.size.x, size, color)
+		y += 44 if entry[1] == "title" else (14 if text == "" else 29)
+
+
 func _draw():
 	var font = ThemeDB.fallback_font
+
+	if state == "title":
+		draw_title_screen(font)
+		if show_help:
+			draw_help(font)
+		return
 
 	# Board
 	for y in layout.size():
@@ -629,6 +1145,15 @@ func _draw():
 
 	# Highlights (player's turn only)
 	if state == "player_turn":
+		if show_danger:
+			var danger = {}
+			for cell in danger_cells():
+				danger[cell] = true
+				draw_rect(cell_rect(cell).grow(-3), DANGER_COLOR, false, 2.5)
+			for cell in player_reach_cells():
+				# Green sits inside the red when both land on the same square
+				var inset = -10 if danger.has(cell) else -3
+				draw_rect(cell_rect(cell).grow(inset), REACH_COLOR, false, 2.5)
 		if not has_moved:
 			for cell in move_targets(player_pos, player_rank()):
 				draw_rect(cell_rect(cell), MOVE_HIGHLIGHT)
@@ -643,8 +1168,13 @@ func _draw():
 
 	# Enemies
 	for enemy in enemies:
-		draw_piece(enemy["type"], cell_center(enemy["pos"]), ENEMY_COLOR, OUTLINE_COLOR)
+		var center = cell_center(enemy["pos"]) + shake_offset(enemy)
+		draw_piece(enemy["type"], center, ENEMY_COLOR, OUTLINE_COLOR)
 		draw_hp_bar(enemy["pos"], enemy["hp"], enemy["max_hp"], ENEMY_HP_COLOR)
+
+	# Death animations
+	for death in deaths:
+		draw_death(death)
 
 	# Status lines above the board
 	var xp_text = "MAX" if char_level >= MAX_LEVEL else "%d/%d" % [xp, xp_to_next()]
@@ -660,18 +1190,32 @@ func _draw():
 	]
 	if state == "enemy_turn":
 		line2 = "Turn %d    Enemy turn..." % turn_number
-	var help = "Click yellow = move, red = attack.  Space = end turn.  R = restart"
-	if OS.is_debug_build():
-		help += "  (U = debug level up)"
+	var help = "Space = end turn    R = restart    T = outlines on/off    H = how to play    Esc = menu"
 	draw_string(font, Vector2(0, -78), line1, HORIZONTAL_ALIGNMENT_LEFT, -1, 19, Color.WHITE)
 	draw_string(font, Vector2(0, -50), line2, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
-	draw_string(font, Vector2(0, -22), help, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1, 0.65))
+	draw_string(font, Vector2(0, -22), help, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.65))
 
 	# Message log below the board
 	var log_y = layout.size() * TILE_SIZE + 26
 	for i in messages.size():
 		draw_string(font, Vector2(0, log_y + i * 20), messages[i],
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
+
+	# Debug hint in the top-left corner of the window
+	if OS.is_debug_build():
+		draw_string(font, -position + Vector2(10, 22), "Debug: U = level up   Del = new game",
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.4))
+
+	# Floating damage numbers
+	for p in popups:
+		var t = p["age"] / POPUP_TIME
+		var popup_pos = Vector2(p["cell"].x * TILE_SIZE, p["cell"].y * TILE_SIZE + 24 - p["offset"] - t * 30)
+		var popup_color: Color = p["color"]
+		popup_color.a = 1.0 - t
+		draw_string_outline(font, popup_pos, p["text"], HORIZONTAL_ALIGNMENT_CENTER,
+			TILE_SIZE, 22, 5, Color(0, 0, 0, popup_color.a))
+		draw_string(font, popup_pos, p["text"], HORIZONTAL_ALIGNMENT_CENTER,
+			TILE_SIZE, 22, popup_color)
 
 	# Victory / defeat overlay
 	if state == "won" or state == "lost":
@@ -700,9 +1244,12 @@ func _draw():
 				controls = "N = next level    " + controls
 			else:
 				controls = "All levels cleared!    " + controls
-		controls += "    1-%d = pick an unlocked level" % mini(level_count, 9)
+		controls += "    1-%d = pick an unlocked level    Esc = menu" % mini(level_count, 9)
 		draw_string(font, top_left + Vector2(0, text_y + 20), controls,
 			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 20, Color(1, 1, 1, 0.8))
+
+	if show_help:
+		draw_help(font)
 
 
 # =====================================================================
@@ -710,6 +1257,15 @@ func _draw():
 # =====================================================================
 
 func _unhandled_input(event):
+	# Any key or click closes the How to Play screen
+	if show_help:
+		var key_press = event is InputEventKey and event.pressed and not event.echo
+		var click = event is InputEventMouseButton and event.pressed
+		if key_press or click:
+			show_help = false
+			queue_redraw()
+		return
+
 	if event is InputEventKey and event.pressed and not event.echo:
 		if handle_key(event.keycode):
 			return
@@ -727,8 +1283,25 @@ func _unhandled_input(event):
 
 # Returns true if the key was used
 func handle_key(key: Key) -> bool:
+	if key == KEY_H and state != "enemy_turn":
+		show_help = true
+		queue_redraw()
+		return true
+
+	if state == "title":
+		return handle_title_key(key)
+
 	if state == "enemy_turn":
 		return false
+
+	if key == KEY_ESCAPE:
+		go_to_title()
+		return true
+
+	if key == KEY_T:
+		show_danger = not show_danger
+		queue_redraw()
+		return true
 
 	if key == KEY_R:
 		reset_level()
@@ -747,6 +1320,11 @@ func handle_key(key: Key) -> bool:
 
 	if key == KEY_U and state == "player_turn" and OS.is_debug_build():
 		debug_level_up()
+		return true
+
+	if key == KEY_DELETE and OS.is_debug_build():
+		new_game()
+		log_message("[debug] Save erased - new game")
 		return true
 
 	return false
