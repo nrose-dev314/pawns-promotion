@@ -5,8 +5,13 @@ extends Node2D
 #  Controls: click yellow = move, click red = attack,
 #            Space/Enter = end turn, R = restart level.
 #  End screens: N = next level, R = replay, 1-9 = pick an unlocked level.
-#  T = toggle danger zone, Esc = back to title screen.
-#  Title screen: C = continue, N = new game, S = secret boss (once unlocked).
+#  T = toggle outlines, Esc = back to the lobby.
+#  Menus are clickable. Title: C = continue, N = new game, K = credits.
+#  Lobby (war room): click a level, then Play. Arrows/number keys + Enter also work.
+#  Art: Kenney asset packs (kenney.nl, CC0). Images in res://art/ replace the
+#  placeholder drawings; if one is missing the placeholder is used instead
+#  (title_bg.png, lobby_bg.png, lobby_map.png, bg_stone.png, bg_wood.png,
+#  bg_slate.png, bg_final.png, bg_secret.png).
 #  Secret boss unlocks by clearing the last level without ever being defeated.
 #  Progress autosaves after every victory (user://save.json).
 #  Debug builds only: U = instant level up, Delete = erase save.
@@ -190,6 +195,8 @@ var embers: Array = []         # rising gold embers on the secret victory screen
 var splats: Array = []         # gold paint splash behind the secret victory title
 var crown_earned = false       # Gold Crown reward for beating the Black Queen
 var credits_scroll = 0.0
+var title_time = 0.0           # seconds since the title screen opened (for the arch animation)
+var ui_time = 0.0              # always counts up; drives pulsing glows in the lobby and panel
 var deaths: Array = []         # death animations in progress
 var show_danger = true
 var show_help = false
@@ -198,6 +205,13 @@ var fight_started = false      # player has acted in this level (leaving now = d
 var pending_confirm = ""       # "restart" or "menu" while waiting for a second key press
 var last_fight_abandoned = false
 var confirm_new_game = false
+var buttons: Array = []        # clickable buttons, rebuilt every time the screen is drawn
+var mouse_pos = Vector2.ZERO   # mouse position (local), for button hover effects
+var lobby_selected = 0         # level picked on the lobby map
+var lobby_notices: Array = []  # unlock messages shown the next time the lobby opens
+var level_infos = {}           # level index -> its JSON data (for the lobby)
+var current_theme = "stone"
+var art_cache = {}
 
 
 func _ready():
@@ -206,9 +220,430 @@ func _ready():
 	if level_count == 0:
 		push_error("No level files found. Expected res://levels/level_01.json")
 		return
+	for i in level_count:
+		level_infos[i] = read_level_file(i)
+	if FileAccess.file_exists(SECRET_PATH):
+		level_infos[SECRET_LEVEL] = read_level_file(SECRET_LEVEL)
+	var cursor = art("ui/cursorSword_gold")
+	if cursor != null:
+		Input.set_custom_mouse_cursor(cursor, Input.CURSOR_ARROW, Vector2(2, 2))
 	has_save = load_progress()
 	state = "title"
 	queue_redraw()
+
+
+# =====================================================================
+#  Art slots: drop images into res://art/ and they replace the placeholders
+# =====================================================================
+
+func art(name: String) -> Texture2D:
+	if not art_cache.has(name):
+		var path = "res://art/%s.png" % name
+		art_cache[name] = load(path) if ResourceLoader.exists(path) else null
+	return art_cache[name]
+
+
+# Draws an image over the whole window; returns false if there is no image
+func draw_art_fullscreen(name: String) -> bool:
+	var tex = art(name)
+	if tex == null:
+		return false
+	draw_texture_rect(tex, Rect2(-position, get_viewport_rect().size), false)
+	return true
+
+
+var style_cache = {}
+
+
+# A 9-slice panel from res://art/ui (stretches to any size without blurring the corners)
+func ui_style(name: String, margin: float) -> StyleBoxTexture:
+	if not style_cache.has(name):
+		var tex = art("ui/" + name)
+		var sb: StyleBoxTexture = null
+		if tex != null:
+			sb = StyleBoxTexture.new()
+			sb.texture = tex
+			sb.texture_margin_left = margin
+			sb.texture_margin_right = margin
+			sb.texture_margin_top = margin
+			sb.texture_margin_bottom = margin
+		style_cache[name] = sb
+	return style_cache[name]
+
+
+# Draws a Kenney panel, or a plain box if the image is missing
+func draw_panel(rect: Rect2, name: String, margin: float = 16.0, fallback: Color = Color("#2a2320")):
+	var sb = ui_style(name, margin)
+	if sb != null:
+		draw_style_box(sb, rect)
+		if name == "panel_brown":
+			# Darker inner area so light text stays readable on the wood frame
+			draw_rect(rect.grow(-10), Color(0.1, 0.07, 0.05, 0.6))
+	else:
+		draw_rect(rect, fallback)
+		draw_rect(rect, Color(GOLD, 0.6), false, 2.0)
+
+
+# Text with a dark outline so it reads well over any background
+func draw_text(font: Font, pos: Vector2, text: String, size: int, color: Color,
+		align: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1):
+	draw_string_outline(font, pos, text, align, width, size, maxi(3, size / 5),
+		Color(0, 0, 0, 0.85 * color.a))
+	draw_string(font, pos, text, align, width, size, color)
+
+
+func draw_icon(name: String, center: Vector2, size: float, color: Color = Color.WHITE):
+	var tex = art("icons/" + name)
+	if tex != null:
+		draw_texture_rect(tex, Rect2(center - Vector2(size, size) / 2, Vector2(size, size)), false, color)
+
+
+# =====================================================================
+#  Buttons (clickable, with hover highlight)
+# =====================================================================
+
+func add_button(font: Font, rect: Rect2, label: String, action: String, primary: bool = false,
+		font_size: int = 18):
+	buttons.append({"rect": rect, "action": action})
+	var hover = rect.has_point(mouse_pos)
+	var skin = "buttonLong_beige" if primary else "buttonLong_brown"
+	if hover:
+		skin += "_pressed"
+	var sb = ui_style(skin, 12.0)
+	if sb != null:
+		var face = rect
+		if hover:
+			face = Rect2(rect.position + Vector2(0, 3), rect.size - Vector2(0, 3))  # pressed look
+		draw_style_box(sb, face)
+		var label_color = Color("#3a2610") if primary else Color("#f6e7c1")
+		var base_y = face.position.y + face.size.y / 2 + font_size * 0.34 - 2
+		draw_string(font, Vector2(face.position.x, base_y), label,
+			HORIZONTAL_ALIGNMENT_CENTER, face.size.x, font_size, label_color)
+		return
+	var fill = Color("#3b322b")
+	var border = Color(GOLD, 0.55)
+	var text_color = Color("#f3e2b0")
+	if primary:
+		fill = GOLD.lightened(0.15) if hover else GOLD
+		border = Color("#7a5c12")
+		text_color = Color("#2a1d08")
+	elif hover:
+		fill = Color("#52463c")
+		border = GOLD
+	draw_rect(rect, fill)
+	draw_rect(rect, border, false, 2.0)
+	var baseline = rect.position.y + rect.size.y / 2 + font_size * 0.36
+	draw_string(font, Vector2(rect.position.x, baseline), label,
+		HORIZONTAL_ALIGNMENT_CENTER, rect.size.x, font_size, text_color)
+
+
+# A row of buttons centered horizontally at y. Each entry: [label, action, primary]
+func add_button_row(font: Font, y: float, entries: Array, width: float = 190.0):
+	var screen = get_viewport_rect().size
+	var gap = 16.0
+	var total = entries.size() * width + (entries.size() - 1) * gap
+	var x = -position.x + (screen.x - total) / 2
+	for entry in entries:
+		add_button(font, Rect2(Vector2(x, y), Vector2(width, 44)), entry[0], entry[1], entry[2])
+		x += width + gap
+
+
+func do_action(action: String):
+	if action.begins_with("select:"):
+		lobby_selected = int(action.substr(7))
+	else:
+		match action:
+			"continue":
+				continue_game()
+			"new_game":
+				if has_save and not confirm_new_game:
+					confirm_new_game = true  # ask before erasing a save
+				else:
+					new_game()
+			"help":
+				show_help = true
+			"credits":
+				show_credits()
+			"title":
+				go_to_title()
+			"lobby":
+				go_to_lobby()
+			"play":
+				if lobby_selected == SECRET_LEVEL or is_unlocked(lobby_selected):
+					load_level(lobby_selected)
+			"next":
+				load_level(current_level + 1)
+			"replay":
+				reset_level()
+			"dismiss_notice":
+				lobby_notices.pop_front()
+	queue_redraw()
+
+
+# =====================================================================
+#  Lobby: the castle war room with a map of the kingdom
+# =====================================================================
+
+const REGION_NAMES = {
+	"stone": "The Stone Ruins", "wood": "The Wildwood", "slate": "The Armory",
+	"final": "The Royal Throne", "secret": "The Obsidian Tower",
+}
+
+
+func go_to_lobby():
+	state = "lobby"
+	position = Vector2.ZERO
+	player_hp = max_hp()
+	popups.clear()
+	deaths.clear()
+	confetti.clear()
+	embers.clear()
+	pending_confirm = ""
+	confirm_new_game = false
+	RenderingServer.set_default_clear_color(Color("#16110e"))
+	if lobby_selected != SECRET_LEVEL or not secret_unlocked:
+		lobby_selected = first_unfinished_level()
+	queue_redraw()
+
+
+func lobby_map_rect() -> Rect2:
+	var screen = get_viewport_rect().size
+	return Rect2(Vector2(PANEL_MARGIN, PANEL_MARGIN),
+		Vector2(screen.x - PANEL_WIDTH - PANEL_MARGIN * 3, 400))
+
+
+# Levels snake through 4 bands: 1-3 left to right, 4-6 back, 7-9 across, 10 at the bottom
+func lobby_node_pos(index: int) -> Vector2:
+	var map = lobby_map_rect()
+	var band_h = map.size.y / 4
+	var band = 3
+	var frac = 0.5
+	if index == SECRET_LEVEL:
+		frac = 0.84
+	elif index < 3:
+		band = 0
+		frac = [0.18, 0.5, 0.82][index]
+	elif index < 6:
+		band = 1
+		frac = [0.82, 0.5, 0.18][index - 3]
+	elif index < 9:
+		band = 2
+		frac = [0.18, 0.5, 0.82][index - 6]
+	return map.position + Vector2(map.size.x * frac, band_h * band + band_h / 2 + 8)
+
+
+func level_status_text(index: int) -> String:
+	var info = level_infos.get(index, {})
+	var level_xp_value = int(info.get("xp", 100))
+	if index != SECRET_LEVEL and not is_unlocked(index):
+		return "Locked: clear the previous level first"
+	if cleared.has(index):
+		return "Cleared  -  replay for %d XP" % roundi(level_xp_value * REPLAY_XP_MULT)
+	return "Not yet cleared  -  %d XP" % level_xp_value
+
+
+func enemy_summary(index: int) -> String:
+	var counts = {}
+	var order = []
+	for e in level_infos.get(index, {}).get("enemies", []):
+		var key = "%s Lv %d" % [ENEMY_TYPES[e["type"]]["name"], int(e.get("level", 1))]
+		if not counts.has(key):
+			counts[key] = 0
+			order.append(key)
+		counts[key] += 1
+	var parts = []
+	for key in order:
+		parts.append(key if counts[key] == 1 else "%s x%d" % [key, counts[key]])
+	return "Enemies: " + ", ".join(PackedStringArray(parts))
+
+
+func draw_lobby(font: Font):
+	var screen = get_viewport_rect().size
+	# Background: castle hall (placeholder: dark stone wall)
+	if not draw_art_fullscreen("lobby_bg"):
+		draw_rect(Rect2(Vector2.ZERO, screen), Color("#1d1713"))
+		for row in range(0, int(screen.y / 28) + 1):
+			var offset = 0 if row % 2 == 0 else 28
+			for col in range(-1, int(screen.x / 56) + 1):
+				draw_rect(Rect2(Vector2(col * 56 + offset, row * 28), Vector2(56, 28)),
+					Color(1, 1, 1, 0.035), false, 1.0)
+
+	# The war map
+	var map = lobby_map_rect()
+	var map_tex = art("lobby_map")
+	if map_tex != null:
+		draw_texture_rect(map_tex, map, false)
+	else:
+		draw_panel(map.grow(14), "panel_brown", 16.0, Color("#3a2c1e"))
+		var band_h = map.size.y / 4
+		var bands = ["stone", "wood", "slate", "final"]
+		for b in 4:
+			var band = Rect2(map.position + Vector2(0, band_h * b), Vector2(map.size.x, band_h - 4))
+			var theme = BOARD_THEMES[bands[b]]
+			draw_rect(band, Color(theme["dark"], 0.85))
+			# Faint chessboard pattern across each region
+			var sq = 20.0
+			for yy in int(band.size.y / sq) + 1:
+				for xx in int(band.size.x / sq) + 1:
+					if (xx + yy) % 2 == 0:
+						var cell = Rect2(band.position + Vector2(xx * sq, yy * sq), Vector2(sq, sq))
+						cell = cell.intersection(band)
+						if cell.has_area():
+							draw_rect(cell, Color(theme["light"], 0.12))
+			draw_string(font, band.position + Vector2(10, 20), REGION_NAMES[bands[b]],
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1, 1, 1, 0.75))
+
+	# Path between levels
+	for i in range(1, level_count):
+		draw_dashed_line(lobby_node_pos(i - 1), lobby_node_pos(i), Color(GOLD, 0.55), 3.0, 10.0)
+
+	# Level markers
+	for i in level_count:
+		var pos = lobby_node_pos(i)
+		var radius = 28.0 if i == FINAL_LEVEL else 22.0
+		var unlocked = is_unlocked(i)
+		var fill = Color("#4a4a4a")
+		if cleared.has(i):
+			fill = PLAYER_HP_COLOR
+		elif unlocked:
+			fill = Color("#e8dfc8")
+		var hover = unlocked and pos.distance_to(mouse_pos) <= radius + 4
+		if i == lobby_selected:
+			# Selected: bigger, with a pulsing gold glow and a double ring
+			var pulse = 0.5 + 0.5 * sin(ui_time * 3.0)
+			radius += 4.0 + 2.0 * pulse
+			draw_soft_glow(pos, radius + 22, GOLD, 0.35 + 0.25 * pulse)
+			draw_circle(pos, radius + 9, GOLD.lightened(0.2 * pulse))
+			draw_circle(pos, radius + 5, OUTLINE_COLOR)
+			draw_circle(pos, radius + 3, GOLD)
+		elif hover:
+			draw_circle(pos, radius + 6, Color(GOLD, 0.6))
+		draw_circle(pos, radius + 2, OUTLINE_COLOR)
+		if hover and i != lobby_selected:
+			fill = fill.lightened(0.15)
+		draw_circle(pos, radius, fill)
+		# Shine on the top-left of every unlocked marker
+		if unlocked:
+			draw_circle(pos + Vector2(-radius * 0.35, -radius * 0.4), radius * 0.28, Color(1, 1, 1, 0.25))
+		if unlocked or art("icons/lock_closed") == null:
+			var num_size = 24 if i == lobby_selected else 20
+			draw_string(font, pos + Vector2(-radius, num_size * 0.36), str(i + 1), HORIZONTAL_ALIGNMENT_CENTER,
+				radius * 2, num_size, OUTLINE_COLOR if unlocked else Color(1, 1, 1, 0.4))
+			if cleared.has(i):  # small gold check badge on cleared levels
+				var badge = pos + Vector2(radius * 0.75, -radius * 0.75)
+				draw_circle(badge, 9, OUTLINE_COLOR)
+				draw_circle(badge, 7.5, GOLD)
+				draw_polyline(PackedVector2Array([badge + Vector2(-4, 0), badge + Vector2(-1, 3), badge + Vector2(4, -3)]),
+					OUTLINE_COLOR, 2.0)
+		else:
+			draw_icon("lock_closed", pos, radius * 1.3, Color(1, 1, 1, 0.55))
+		if unlocked:
+			buttons.append({"rect": Rect2(pos - Vector2(radius, radius), Vector2(radius, radius) * 2),
+				"action": "select:%d" % i})
+
+	# The secret tower: a faint "?" until it's unlocked
+	if level_infos.has(SECRET_LEVEL):
+		var pos = lobby_node_pos(SECRET_LEVEL)
+		if secret_unlocked:
+			if lobby_selected == SECRET_LEVEL:
+				draw_circle(pos, 31, GOLD)
+			draw_circle(pos, 25, Color("#141216"))
+			draw_arc(pos, 25, 0, TAU, 40, GOLD, 2.0)
+			draw_set_transform(pos + Vector2(0, 2), 0.0, Vector2(0.55, 0.55))
+			draw_piece("queen", Vector2.ZERO, Color("#1a1a1a"), GOLD)
+			draw_set_transform(Vector2.ZERO, 0.0)
+			buttons.append({"rect": Rect2(pos - Vector2(25, 25), Vector2(50, 50)),
+				"action": "select:%d" % SECRET_LEVEL})
+		else:
+			draw_arc(pos, 20, 0, TAU, 32, Color(1, 1, 1, 0.18), 1.5)
+			draw_string(font, pos + Vector2(-20, 8), "?", HORIZONTAL_ALIGNMENT_CENTER, 40, 22,
+				Color(1, 1, 1, 0.2))
+
+	# Your piece stands on the next level to beat, like a game token
+	var token_level = first_unfinished_level()
+	var bob = sin(ui_time * 2.2) * 4.0  # the token gently bobs up and down
+	draw_set_transform(lobby_node_pos(token_level) + Vector2(0, -44 + bob), 0.0, Vector2(0.7, 0.7))
+	draw_piece(player_rank(), Vector2.ZERO, PLAYER_COLOR, player_outline())
+	draw_set_transform(Vector2.ZERO, 0.0)
+
+	# Info about the selected level
+	var info_rect = Rect2(Vector2(map.position.x - 8, map.end.y + 22), Vector2(map.size.x + 16, 104))
+	draw_panel(info_rect, "panel_brown")
+	var info = level_infos.get(lobby_selected, {})
+	var heading = "Level %d: %s" % [lobby_selected + 1, info.get("name", "")]
+	if lobby_selected == SECRET_LEVEL:
+		heading = "SECRET: %s" % info.get("name", "")
+	var tx = info_rect.position.x + 22
+	draw_string(font, Vector2(tx, info_rect.position.y + 38), heading,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 22, GOLD)
+	draw_string(font, Vector2(tx, info_rect.position.y + 64), enemy_summary(lobby_selected),
+		HORIZONTAL_ALIGNMENT_LEFT, info_rect.size.x - 44, 15, Color(1, 1, 1, 0.9))
+	draw_string(font, Vector2(tx, info_rect.position.y + 86), level_status_text(lobby_selected),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1, 0.65))
+
+	# Buttons
+	var by = info_rect.end.y + 12
+	var bx = info_rect.position.x
+	var bw = (info_rect.size.x - 32) / 3
+	var can_play = lobby_selected == SECRET_LEVEL or is_unlocked(lobby_selected)
+	if can_play:
+		add_button(font, Rect2(Vector2(bx, by), Vector2(bw, 48)), "Play", "play", true, 22)
+	add_button(font, Rect2(Vector2(bx + bw + 16, by), Vector2(bw, 48)), "How to Play", "help")
+	add_button(font, Rect2(Vector2(bx + (bw + 16) * 2, by), Vector2(bw, 48)), "Title Screen", "title")
+
+	draw_character_panel(font)
+
+	# Unlock messages: shown one at a time, click OK to dismiss
+	if not lobby_notices.is_empty():
+		buttons.clear()
+		draw_rect(Rect2(Vector2.ZERO, screen), Color(0, 0, 0, 0.6))
+		var box = Rect2(Vector2(screen.x / 2 - 330, screen.y / 2 - 90), Vector2(660, 180))
+		draw_panel(box, "panel_beige", 16.0)
+		var notice_color = Color("#3a2610") if art("ui/panel_beige") != null else Color.WHITE
+		draw_string(font, box.position + Vector2(24, 70), lobby_notices[0],
+			HORIZONTAL_ALIGNMENT_CENTER, box.size.x - 48, 20, notice_color)
+		add_button(font, Rect2(box.position + Vector2(box.size.x / 2 - 80, 110), Vector2(160, 44)),
+			"OK", "dismiss_notice", true)
+
+
+func handle_lobby_key(key: Key) -> bool:
+	if not lobby_notices.is_empty():
+		if key == KEY_ENTER or key == KEY_SPACE or key == KEY_ESCAPE:
+			do_action("dismiss_notice")
+		return true
+	match key:
+		KEY_ENTER, KEY_SPACE:
+			do_action("play")
+		KEY_ESCAPE:
+			go_to_title()
+		KEY_RIGHT, KEY_DOWN:
+			lobby_step(1)
+		KEY_LEFT, KEY_UP:
+			lobby_step(-1)
+		_:
+			if (key >= KEY_1 and key <= KEY_9) or key == KEY_0:
+				var index = 9 if key == KEY_0 else key - KEY_1  # 0 = level 10
+				if index < level_count and is_unlocked(index):
+					lobby_selected = index
+			else:
+				return false
+	queue_redraw()
+	return true
+
+
+# Move the map selection to the next/previous unlocked level (secret tower last)
+func lobby_step(direction: int):
+	var order = []
+	for i in level_count:
+		if is_unlocked(i):
+			order.append(i)
+	if secret_unlocked and level_infos.has(SECRET_LEVEL):
+		order.append(SECRET_LEVEL)
+	var at = order.find(lobby_selected)
+	if at == -1:
+		lobby_selected = order[0]
+	else:
+		lobby_selected = order[clampi(at + direction, 0, order.size() - 1)]
 
 
 # =====================================================================
@@ -217,11 +652,10 @@ func _ready():
 
 func continue_game():
 	load_progress()
-	load_level(first_unfinished_level())
-	log_message("Progress loaded: Lv %d %s" % [char_level, player_rank().capitalize()])
 	if last_fight_abandoned:
-		log_message("Your last battle was left unfinished and counted as a defeat.")
+		lobby_notices.append("Your last battle was left unfinished and counted as a defeat.")
 		last_fight_abandoned = false
+	go_to_lobby()
 
 
 func new_game():
@@ -236,10 +670,12 @@ func new_game():
 	secret_unlocked = false
 	crown_earned = false
 	fight_started = false
-	load_level(0)
+	lobby_notices.clear()
+	go_to_lobby()
 
 
 func go_to_title():
+	title_time = 0.0
 	has_save = FileAccess.file_exists(SAVE_PATH)
 	confirm_new_game = false
 	popups.clear()
@@ -252,20 +688,12 @@ func handle_title_key(key: Key) -> bool:
 	if key == KEY_K:
 		show_credits()
 		return true
-	if key == KEY_S and has_save and secret_unlocked:
-		load_progress()
-		load_level(SECRET_LEVEL)
-		return true
 	var start_key = key == KEY_ENTER or key == KEY_SPACE
 	if has_save and (key == KEY_C or start_key):
 		continue_game()
 		return true
 	if key == KEY_N or (not has_save and start_key):
-		if has_save and not confirm_new_game:
-			confirm_new_game = true  # ask before erasing a save
-			queue_redraw()
-		else:
-			new_game()
+		do_action("new_game")
 		return true
 	return false
 
@@ -382,20 +810,28 @@ func to_cell(value) -> Vector2i:
 	return Vector2i(int(value[0]), int(value[1]))
 
 
-func load_level(index: int):
+func read_level_file(index: int) -> Dictionary:
 	var file = FileAccess.open(level_path(index), FileAccess.READ)
 	if file == null:
 		push_error("Could not open " + level_path(index))
-		return
+		return {}
 	var data = JSON.parse_string(file.get_as_text())
 	if typeof(data) != TYPE_DICTIONARY:
 		push_error("Invalid JSON in " + level_path(index))
+		return {}
+	return data
+
+
+func load_level(index: int):
+	var data = read_level_file(index)
+	if data.is_empty():
 		return
 
 	current_level = index
 	level_name = data.get("name", "Level %d" % (index + 1))
 	level_xp = int(data.get("xp", 100))
-	var theme = BOARD_THEMES[data.get("theme", default_theme(index))]
+	current_theme = data.get("theme", default_theme(index))
+	var theme = BOARD_THEMES[current_theme]
 	board_light = theme["light"]
 	board_dark = theme["dark"]
 	RenderingServer.set_default_clear_color(theme["bg"])
@@ -552,14 +988,16 @@ func win_level():
 		if not crown_earned:
 			crown_earned = true
 			reward_lines.append("REWARD: the Gold Crown! Your Queen now wears gold.")
-		reward_lines.append("Press C to roll the credits")
+			lobby_notices.append("GOLD CROWN EARNED: your Queen now wears gold. Long may she reign!")
 		start_embers()
 		make_splats()
 	elif current_level == FINAL_LEVEL and defeats == 0 and not secret_unlocked:
 		secret_unlocked = true
 		reward_lines.append("FLAWLESS BADGE EARNED: you cleared every level without being defeated!")
 		reward_lines.append("SECRET UNLOCKED")
-		reward_lines.append("A dark challenger awaits... press S to face the Black Queen")
+		reward_lines.append("A dark tower has appeared on the war map...")
+		lobby_notices.append("FLAWLESS BADGE EARNED: you cleared every level without being defeated!")
+		lobby_notices.append("A dark tower has appeared at the edge of the map. The Black Queen awaits...")
 
 	save_progress()
 	reward_lines.append("Progress saved")
@@ -1028,6 +1466,14 @@ func _process(delta):
 		credits_scroll += CREDITS_SPEED * delta
 		animating = true
 
+	if state == "title":
+		title_time += delta
+		animating = true
+
+	ui_time += delta
+	if state == "lobby" or (state == "player_turn" and (is_flawless() or has_flawless_badge())):
+		animating = true  # keeps the pulsing glows moving
+
 	if not deaths.is_empty():
 		for death in deaths:
 			death["age"] += delta
@@ -1368,6 +1814,9 @@ func credits_lines() -> Array:
 		["", 30, dim],
 		["Made with", 18, dim],
 		["Godot Engine", 26, Color.WHITE],
+		["", 30, dim],
+		["Art", 18, dim],
+		["Kenney (kenney.nl)", 26, Color.WHITE],
 		["", 50, dim],
 		["Thanks for playing!", 40, GOLD],
 		["", 80, dim],
@@ -1399,59 +1848,179 @@ func draw_credits(font: Font):
 		HORIZONTAL_ALIGNMENT_RIGHT, screen.x - 16, 13, Color(1, 1, 1, 0.35))
 
 
+# The promotion arch: Pawn to Queen along a golden arc, each rank larger and more golden.
+# Pieces light up one by one when the title opens, then the Queen's glow pulses.
+# (Character portraits will replace these icons later.)
+const ARCH_START = Vector2(200, 176)   # centered on the red banner
+const ARCH_END = Vector2(952, 176)     # centered on the blue banner
+const ARCH_TOP = 64
+const ARCH_REVEAL_DELAY = 0.25         # seconds between pieces lighting up
+
+
+func arch_point(t: float) -> Vector2:
+	var center_x = (ARCH_START.x + ARCH_END.x) / 2
+	var radius_x = (ARCH_END.x - ARCH_START.x) / 2
+	var angle = PI * (1.0 - t)
+	return Vector2(center_x + cos(angle) * radius_x, ARCH_START.y - sin(angle) * (ARCH_START.y - ARCH_TOP))
+
+
+# Points spaced evenly by distance along the arch (not by angle)
+func arch_even_points(count: int) -> Array:
+	var samples = 300
+	var pts = []
+	var lengths = [0.0]
+	for k in samples + 1:
+		pts.append(arch_point(float(k) / samples))
+		if k > 0:
+			lengths.append(lengths[k - 1] + pts[k].distance_to(pts[k - 1]))
+	var result = []
+	var idx = 0
+	for i in count:
+		var target = lengths[samples] * i / (count - 1)
+		while idx < samples and lengths[idx] < target:
+			idx += 1
+		result.append(pts[idx])
+	return result
+
+
+func draw_soft_glow(center: Vector2, radius: float, color: Color, strength: float):
+	var steps = 10
+	for k in steps:
+		var r = radius * (1.0 - float(k) / steps)
+		draw_circle(center, r, Color(color, strength / steps))
+
+
+func draw_promotion_arch(offset: Vector2):
+	var path = PackedVector2Array()
+	for k in 61:
+		path.append(offset + arch_point(k / 60.0))
+	draw_polyline(path, Color(GOLD, 0.8), 3.0, true)
+
+	var points = arch_even_points(RANKS.size())
+	for i in RANKS.size():
+		var t = float(i) / (RANKS.size() - 1)
+		var reveal = clampf((title_time - i * ARCH_REVEAL_DELAY) / 0.3, 0.0, 1.0)
+		if reveal <= 0.0:
+			continue
+		var center = offset + points[i]
+		var size = (56.0 + t * 50.0) * (0.85 + 0.15 * reveal)
+		var glow = (0.15 + t * 0.45) * reveal
+		if i == RANKS.size() - 1 and title_time > RANKS.size() * ARCH_REVEAL_DELAY:
+			glow *= 0.8 + 0.2 * sin(title_time * 2.5)  # the Queen's glow pulses
+		draw_soft_glow(center, size * 0.75, GOLD, glow)
+		var tint = Color(0.93, 0.93, 0.94).lerp(GOLD, t)
+		tint.a = reveal
+		var tex = art("icons/chess_" + RANKS[i])
+		var rect = Rect2(center - Vector2(size, size) / 2, Vector2(size, size))
+		if tex != null:
+			draw_texture_rect(tex, Rect2(rect.position + Vector2(4, 5), rect.size), false, Color(0, 0, 0, 0.6 * reveal))
+			draw_texture_rect(tex, rect, false, tint)
+		else:
+			draw_piece(RANKS[i], center, tint, OUTLINE_COLOR)
+		# Placeholder for the crowned Final Form: a gold crown over the Queen once earned
+		if i == RANKS.size() - 1 and crown_earned:
+			draw_icon("crown_b", center + Vector2(0, -size * 0.75), size * 0.45, GOLD)
+
+
 func draw_title_screen(font: Font):
 	var screen = get_viewport_rect().size
 	var top_left = -position
 	var cx = screen.x / 2
-	draw_rect(Rect2(top_left, screen), Color("#1e1e1e"))
+	if not draw_art_fullscreen("title_bg"):
+		draw_rect(Rect2(top_left, screen), Color("#1e1e1e"))
 
-	# A Pawn on the left, the Queen it becomes on the right
-	draw_piece("pawn", top_left + Vector2(cx - 110, 170), PLAYER_COLOR, OUTLINE_COLOR)
+	draw_promotion_arch(top_left)
+
+	draw_text(font, top_left + Vector2(0, 290), "PAWN'S PROMOTION", 64, GOLD,
+		HORIZONTAL_ALIGNMENT_CENTER, screen.x)
+	draw_text(font, top_left + Vector2(0, 330), "A chess tactics RPG", 22, Color(1, 1, 1, 0.9),
+		HORIZONTAL_ALIGNMENT_CENTER, screen.x)
 	if crown_earned:
-		draw_piece("queen", top_left + Vector2(cx + 110, 170), Color("#1a1a1a"), GOLD)
-	else:
-		draw_piece("queen", top_left + Vector2(cx + 110, 170), GOLD, OUTLINE_COLOR)
-	draw_string(font, top_left + Vector2(0, 182), ">>>",
-		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 28, Color(1, 1, 1, 0.5))
+		draw_text(font, top_left + Vector2(0, 362), "The Black Queen has been defeated", 18, GOLD,
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x)
 
-	draw_string(font, top_left + Vector2(0, 290), "PAWN'S PROMOTION",
-		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 64, GOLD)
-	draw_string(font, top_left + Vector2(0, 330), "A chess tactics RPG",
-		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 22, Color(1, 1, 1, 0.7))
-	if crown_earned:
-		draw_string(font, top_left + Vector2(0, 362), "The Black Queen has been defeated",
-			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 18, GOLD)
-
-	var y = 420
+	# Menu buttons (keys still work: C, N, H, K)
+	var y = 395.0
 	if has_save:
-		var info = "C = Continue    (Lv %d %s, %d of %d levels cleared)" % [
-			char_level, player_rank().capitalize(), regular_cleared_count(), level_count,
-		]
-		draw_string(font, top_left + Vector2(0, y), info,
-			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
-		y += 44
-		draw_string(font, top_left + Vector2(0, y), "N = New Game",
-			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
-		if secret_unlocked:
-			y += 44
-			draw_string(font, top_left + Vector2(0, y), "S = Secret Boss: the Black Queen",
-				HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, GOLD)
-			y += 28
-			draw_string(font, top_left + Vector2(0, y),
-				"FLAWLESS BADGE: earned for clearing every level without being defeated",
-				HORIZONTAL_ALIGNMENT_CENTER, screen.x, 16, Color(1, 1, 1, 0.6))
-		if confirm_new_game:
-			y += 40
-			draw_string(font, top_left + Vector2(0, y),
-				"Press N again to erase your save and start over",
-				HORIZONTAL_ALIGNMENT_CENTER, screen.x, 20, ENEMY_HP_COLOR)
-	else:
-		draw_string(font, top_left + Vector2(0, y), "Press Enter to start",
-			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
-	draw_string(font, top_left + Vector2(0, screen.y - 44), "H = How to Play    K = Credits",
-		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 18, Color(1, 1, 1, 0.6))
-	draw_string(font, top_left + Vector2(0, screen.y - 18), "Created by " + CREATOR_NAME,
-		HORIZONTAL_ALIGNMENT_CENTER, screen.x, 14, Color(1, 1, 1, 0.4))
+		add_button(font, Rect2(top_left + Vector2(cx - 150, y), Vector2(300, 50)), "Continue", "continue", true, 22)
+		draw_text(font, top_left + Vector2(0, y + 70),
+			"Lv %d %s  -  %d of %d levels cleared" % [char_level, player_rank().capitalize(),
+				regular_cleared_count(), level_count],
+			15, Color(1, 1, 1, 0.9), HORIZONTAL_ALIGNMENT_CENTER, screen.x)
+		y += 88
+	var new_label = "Start" if not has_save else "New Game"
+	add_button(font, Rect2(top_left + Vector2(cx - 150, y), Vector2(300, 44)), new_label, "new_game",
+		not has_save, 20)
+	y += 56
+	add_button(font, Rect2(top_left + Vector2(cx - 150, y), Vector2(144, 40)), "How to Play", "help", false, 16)
+	add_button(font, Rect2(top_left + Vector2(cx + 6, y), Vector2(144, 40)), "Credits", "credits", false, 16)
+	if confirm_new_game:
+		draw_text(font, top_left + Vector2(0, y + 64),
+			"This will erase your save. Click New Game again to start over.",
+			17, Color("#ff8a7a"), HORIZONTAL_ALIGNMENT_CENTER, screen.x)
+	draw_text(font, top_left + Vector2(0, screen.y - 18), "Created by " + CREATOR_NAME, 14,
+		Color(1, 1, 1, 0.75), HORIZONTAL_ALIGNMENT_CENTER, screen.x)
+
+
+# =====================================================================
+#  Stage backgrounds: a scene behind the board that matches its theme.
+#  Placeholder drawings until res://art/bg_<theme>.png images exist.
+# =====================================================================
+
+func draw_stage_background():
+	if draw_art_fullscreen("bg_" + current_theme):
+		return
+	var screen = get_viewport_rect().size
+	var o = -position  # top-left of the window in local coordinates
+	var rng = RandomNumberGenerator.new()
+	rng.seed = hash(current_theme)  # same scene every time for a theme
+	match current_theme:
+		"stone":
+			# Ruined stone wall
+			for row in range(0, int(screen.y / 32) + 1):
+				var shift = 0 if row % 2 == 0 else 40
+				for col in range(-1, int(screen.x / 80) + 1):
+					var block = Rect2(o + Vector2(col * 80 + shift, row * 32), Vector2(80, 32))
+					draw_rect(block.grow(-2), Color(1, 1, 1, rng.randf_range(0.02, 0.06)))
+		"wood":
+			# Forest: dark trunks with canopy above
+			for i in 14:
+				var x = rng.randf_range(0, screen.x)
+				var w = rng.randf_range(18, 46)
+				draw_rect(Rect2(o + Vector2(x, 60), Vector2(w, screen.y)), Color(0.12, 0.08, 0.05, 0.55))
+				draw_circle(o + Vector2(x + w / 2, rng.randf_range(20, 90)), rng.randf_range(60, 110),
+					Color(0.14, 0.2, 0.1, 0.45))
+		"slate":
+			# Jagged cliffs along the bottom and top
+			for edge in [0, 1]:
+				var pts = PackedVector2Array()
+				var base_y = screen.y if edge == 0 else 0.0
+				pts.append(o + Vector2(0, base_y))
+				var x = 0.0
+				while x <= screen.x:
+					var peak = rng.randf_range(60, 180)
+					pts.append(o + Vector2(x, base_y - peak if edge == 0 else base_y + peak * 0.5))
+					x += rng.randf_range(50, 110)
+				pts.append(o + Vector2(screen.x, base_y))
+				draw_colored_polygon(pts, Color(0.1, 0.14, 0.17, 0.75))
+		"final":
+			# Throne room: pillars and hanging banners
+			for i in 6:
+				var x = screen.x * (i + 0.5) / 6
+				draw_rect(Rect2(o + Vector2(x - 22, 0), Vector2(44, screen.y)), Color(0.2, 0.15, 0.28, 0.7))
+				if i % 2 == 0:
+					var banner = PackedVector2Array([
+						o + Vector2(x + 30, 0), o + Vector2(x + 70, 0),
+						o + Vector2(x + 70, 150), o + Vector2(x + 50, 130), o + Vector2(x + 30, 150),
+					])
+					draw_colored_polygon(banner, Color(0.45, 0.12, 0.2, 0.6))
+					draw_rect(Rect2(o + Vector2(x + 30, 0), Vector2(40, 6)), Color(GOLD, 0.6))
+		"secret":
+			# Obsidian tower: faint gold cracks
+			for i in 22:
+				var start = o + Vector2(rng.randf_range(0, screen.x), rng.randf_range(0, screen.y))
+				var end = start + Vector2.from_angle(rng.randf_range(0, TAU)) * rng.randf_range(40, 140)
+				draw_line(start, end, Color(GOLD, rng.randf_range(0.08, 0.2)), 1.5)
 
 
 # With the Gold Crown, the player's Queen is trimmed in gold
@@ -1526,15 +2095,40 @@ func next_promotion_text() -> String:
 
 
 # A labeled bar: label on the left, bar in the middle, value text on the right
+# Kenney bar made of a left cap, a stretched middle and a right cap
+func draw_bar_pieces(prefix: String, rect: Rect2) -> bool:
+	var left = art("ui/%s_horizontalLeft" % prefix)
+	var mid = art("ui/%s_horizontalMid" % prefix)
+	var right = art("ui/%s_horizontalRight" % prefix)
+	if left == null or mid == null or right == null:
+		return false
+	var cap = minf(rect.size.y / 2.0, rect.size.x / 2.0)
+	draw_texture_rect(left, Rect2(rect.position, Vector2(cap, rect.size.y)), false)
+	draw_texture_rect(mid, Rect2(rect.position + Vector2(cap, 0), Vector2(rect.size.x - cap * 2, rect.size.y)), false)
+	draw_texture_rect(right, Rect2(rect.position + Vector2(rect.size.x - cap, 0), Vector2(cap, rect.size.y)), false)
+	return true
+
+
+func draw_kenney_bar(rect: Rect2, ratio: float, color_name: String) -> bool:
+	if not draw_bar_pieces("barBack", rect):
+		return false
+	var fill_w = rect.size.x * clampf(ratio, 0.0, 1.0)
+	if fill_w >= 2.0:
+		draw_bar_pieces("bar" + color_name, Rect2(rect.position, Vector2(fill_w, rect.size.y)))
+	return true
+
+
 func draw_panel_bar(font: Font, pos: Vector2, width: float, label: String, ratio: float,
 		value_text: String, color: Color):
 	var label_w = 64.0
 	var value_w = 70.0
-	var bar = Rect2(pos + Vector2(label_w, -11), Vector2(width - label_w - value_w, 12))
-	draw_string(font, pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1, 1, 1, 0.8))
-	draw_rect(bar, Color(0, 0, 0, 0.5))
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(ratio, 0.0, 1.0), bar.size.y)), color)
-	draw_rect(bar, Color(1, 1, 1, 0.25), false, 1.0)
+	var bar = Rect2(pos + Vector2(label_w, -13), Vector2(width - label_w - value_w, 16))
+	draw_string(font, pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1, 1, 1, 0.85))
+	var bar_colors = {"HP": "Green", "XP": "Blue", "STR": "Red", "DEF": "Blue", "LUCK": "Yellow", "REGEN": "Green"}
+	if not draw_kenney_bar(bar, ratio, bar_colors.get(label, "Green")):
+		draw_rect(bar, Color(0, 0, 0, 0.5))
+		draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(ratio, 0.0, 1.0), bar.size.y)), color)
+		draw_rect(bar, Color(1, 1, 1, 0.25), false, 1.0)
 	draw_string(font, Vector2(bar.end.x + 8, pos.y), value_text,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
 
@@ -1543,8 +2137,7 @@ func draw_character_panel(font: Font):
 	var screen = get_viewport_rect().size
 	var panel = Rect2(Vector2(screen.x - PANEL_WIDTH - PANEL_MARGIN, PANEL_MARGIN) - position,
 		Vector2(PANEL_WIDTH, screen.y - PANEL_MARGIN * 2))
-	draw_rect(panel, Color(0, 0, 0, 0.35))
-	draw_rect(panel, Color(1, 1, 1, 0.15), false, 1.0)
+	draw_panel(panel, "panel_brown", 16.0, Color(0, 0, 0, 0.35))
 	var x = panel.position.x + 20
 	var inner = panel.size.x - 40
 	var y = panel.position.y
@@ -1598,18 +2191,33 @@ func draw_character_panel(font: Font):
 	draw_string(font, Vector2(x, y), next_promotion_text(),
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.75))
 	if crown_earned:
-		y += 26
-		draw_string(font, Vector2(x, y), "GOLD CROWN", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, GOLD)
+		y += 34
+		draw_glowing_label(font, Vector2(x, y), inner, "GOLD CROWN", 20, 0.0)
 	var tag = ""
-	var tag_color = GOLD
 	if has_flawless_badge():
 		tag = "FLAWLESS BADGE"
 	elif is_flawless() and not in_secret():
 		tag = "FLAWLESS RUN"
-		tag_color = Color(GOLD, 0.75)
 	if tag != "":
-		y += 30
-		draw_string(font, Vector2(x, y), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, tag_color)
+		y += 36
+		draw_glowing_label(font, Vector2(x, y), inner, tag, 20, 1.3)
+
+
+# Gold text centered in a box, with a soft glow that gently pulses
+func draw_glowing_label(font: Font, pos: Vector2, width: float, text: String, size: int, phase: float):
+	var pulse = 0.5 + 0.5 * sin(ui_time * 2.4 + phase)
+	var text_w = font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var center = Vector2(pos.x + width / 2, pos.y - size * 0.35)
+	# Glow: a wide soft oval behind the text (a circle glow stretched sideways)
+	var oval_h = size + 24.0
+	draw_set_transform(center, 0.0, Vector2((text_w + 50.0) / oval_h, 1.0))
+	draw_soft_glow(Vector2.ZERO, oval_h * 0.6, GOLD, 0.25 + 0.2 * pulse)
+	draw_set_transform(Vector2.ZERO, 0.0)
+	# then layered gold outlines around the letters
+	for outline_size in [12, 8, 4]:
+		draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, width, size, outline_size,
+			Color(GOLD, (0.08 + 0.14 * pulse) * (4.0 / outline_size)))
+	draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, width, size, GOLD.lightened(0.25 * pulse))
 
 
 func draw_hp_bar(cell: Vector2i, hp: int, max_value: int, color: Color):
@@ -1639,7 +2247,7 @@ const HELP_LINES = [
 	["", ""],
 	["Do you have what it takes to beat the King?", "gold"],
 	["", ""],
-	["Space = end turn   R = restart   T = outlines   H = this help   Esc = menu", "dim"],
+	["Space = end turn   R = restart   T = outlines   H = this help   Esc = lobby", "dim"],
 	["Press any key or click to close", "dim"],
 ]
 
@@ -1649,8 +2257,7 @@ func draw_help(font: Font):
 	var top_left = -position
 	draw_rect(Rect2(top_left, screen), Color(0, 0, 0, 0.8))
 	var panel = Rect2(top_left + Vector2(screen.x / 2 - 470, 30), Vector2(940, 590))
-	draw_rect(panel, Color("#262626"))
-	draw_rect(panel, GOLD, false, 2.0)
+	draw_panel(panel, "panel_brown", 16.0, Color("#262626"))
 
 	var y = panel.position.y + 55
 	for entry in HELP_LINES:
@@ -1678,6 +2285,14 @@ func draw_help(font: Font):
 
 func _draw():
 	var font = ThemeDB.fallback_font
+	buttons.clear()
+
+	if state == "lobby":
+		draw_lobby(font)
+		if show_help:
+			buttons.clear()
+			draw_help(font)
+		return
 
 	if state == "credits":
 		draw_credits(font)
@@ -1686,8 +2301,11 @@ func _draw():
 	if state == "title":
 		draw_title_screen(font)
 		if show_help:
+			buttons.clear()
 			draw_help(font)
 		return
+
+	draw_stage_background()
 
 	# Board
 	for y in layout.size():
@@ -1695,6 +2313,23 @@ func _draw():
 			if layout[y][x] == "#":
 				var color = board_light if (x + y) % 2 == 0 else board_dark
 				draw_rect(cell_rect(Vector2i(x, y)), color)
+
+	# Gold edge around the board on the dark secret level so its shape stays clear
+	if current_theme == "secret":
+		for y in layout.size():
+			for x in layout[y].length():
+				var cell = Vector2i(x, y)
+				if not is_tile(cell):
+					continue
+				var r = cell_rect(cell)
+				if not is_tile(cell + Vector2i.UP):
+					draw_line(r.position, Vector2(r.end.x, r.position.y), GOLD, 3.0)
+				if not is_tile(cell + Vector2i.DOWN):
+					draw_line(Vector2(r.position.x, r.end.y), r.end, GOLD, 3.0)
+				if not is_tile(cell + Vector2i.LEFT):
+					draw_line(r.position, Vector2(r.position.x, r.end.y), GOLD, 3.0)
+				if not is_tile(cell + Vector2i.RIGHT):
+					draw_line(Vector2(r.end.x, r.position.y), r.end, GOLD, 3.0)
 
 	# Highlights (player's turn only)
 	if state == "player_turn":
@@ -1741,10 +2376,10 @@ func _draw():
 	]
 	if state == "enemy_turn":
 		line2 = "Turn %d    Enemy turn..." % turn_number
-	var help = "Space / right-click = end turn    R = restart    T = outlines    H = how to play    Esc = menu"
-	draw_string(font, Vector2(0, -80), line1, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color.WHITE)
-	draw_string(font, Vector2(0, -50), line2, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
-	draw_string(font, Vector2(0, -22), help, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.65))
+	var help = "Space / right-click = end turn    R = restart    T = outlines    H = how to play    Esc = lobby"
+	draw_text(font, Vector2(0, -80), line1, 22, Color.WHITE)
+	draw_text(font, Vector2(0, -50), line2, 17, Color.WHITE)
+	draw_text(font, Vector2(0, -22), help, 13, Color(1, 1, 1, 0.8))
 
 	# End Turn button
 	if state == "player_turn" or state == "enemy_turn":
@@ -1761,8 +2396,7 @@ func _draw():
 	# Message log below the board
 	var log_y = layout.size() * TILE_SIZE + 26
 	for i in messages.size():
-		draw_string(font, Vector2(0, log_y + i * 20), messages[i],
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
+		draw_text(font, Vector2(0, log_y + i * 20), messages[i], 16, Color.WHITE)
 
 	# Debug hint in the top-left corner of the window
 	if OS.is_debug_build():
@@ -1824,25 +2458,17 @@ func _draw():
 					HORIZONTAL_ALIGNMENT_CENTER, screen.x, 24, line_color)
 				text_y += 32
 
-		var controls = "R = retry"
-		if state == "won":
-			controls = "R = replay"
-			if in_secret():
-				controls = "Secret cleared!    " + controls
-			elif current_level + 1 < level_count:
-				controls = "N = next level    " + controls
-			else:
-				controls = "All levels cleared!    " + controls
-			if secret_unlocked and not in_secret():
-				controls += "    S = secret boss"
-		controls += "    Esc = menu"
-		var pick_hint = "Number keys: jump to any unlocked level"
-		if level_count >= 10:
-			pick_hint += " (0 = level 10)"
-		draw_string(font, top_left + Vector2(0, text_y + 50), pick_hint,
-			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 16, Color(1, 1, 1, 0.55))
-		draw_string(font, top_left + Vector2(0, text_y + 20), controls,
-			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 20, Color(1, 1, 1, 0.8))
+		# Buttons (keys: N = next, R = replay/retry, L = lobby, C = credits)
+		var entries = []
+		if state == "lost":
+			entries = [["Retry", "replay", true], ["Lobby", "lobby", false]]
+		elif secret_win:
+			entries = [["Credits", "credits", true], ["Replay", "replay", false], ["Lobby", "lobby", false]]
+		elif not in_secret() and current_level + 1 < level_count:
+			entries = [["Next Level", "next", true], ["Replay", "replay", false], ["Lobby", "lobby", false]]
+		else:
+			entries = [["Lobby", "lobby", true], ["Replay", "replay", false]]
+		add_button_row(font, top_left.y + minf(text_y + 6, screen.y - 64), entries)
 
 	# Restart / menu confirmation banner across the middle of the board
 	if pending_confirm != "":
@@ -1876,6 +2502,13 @@ func _unhandled_input(event):
 			go_to_title()
 		return
 
+	# Track the mouse for hover effects on buttons
+	if event is InputEventMouseMotion:
+		mouse_pos = to_local(event.position)
+		if state != "player_turn" and state != "enemy_turn":
+			queue_redraw()
+		return
+
 	# Any key or click closes the How to Play screen
 	if show_help:
 		var key_press = event is InputEventKey and event.pressed and not event.echo
@@ -1888,6 +2521,14 @@ func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
 		if handle_key(event.keycode):
 			return
+
+	# Clickable buttons (menus, lobby, victory screen)
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		var local = to_local(event.position)
+		for b in buttons:
+			if b["rect"].has_point(local):
+				do_action(b["action"])
+				return
 
 	if state != "player_turn":
 		return
@@ -1932,6 +2573,9 @@ func handle_key(key: Key) -> bool:
 	if state == "title":
 		return handle_title_key(key)
 
+	if state == "lobby":
+		return handle_lobby_key(key)
+
 	if state == "enemy_turn":
 		return false
 
@@ -1947,17 +2591,17 @@ func handle_key(key: Key) -> bool:
 			if action == "restart":
 				reset_level()
 			else:
-				go_to_title()
+				go_to_lobby()
 		return true
 
-	if key == KEY_ESCAPE:
+	if key == KEY_ESCAPE or ((state == "won" or state == "lost") and key == KEY_L):
 		if needs_confirm():
 			pending_confirm = "menu"
 			queue_redraw()
 		else:
 			if state == "player_turn":
 				abandon_fight()
-			go_to_title()
+			go_to_lobby()
 		return true
 
 	if key == KEY_T:
@@ -1984,15 +2628,6 @@ func handle_key(key: Key) -> bool:
 			load_level(current_level + 1)
 		return true
 
-	if (state == "won" or state == "lost") and key == KEY_S and secret_unlocked:
-		load_level(SECRET_LEVEL)
-		return true
-
-	if (state == "won" or state == "lost") and ((key >= KEY_1 and key <= KEY_9) or key == KEY_0):
-		var index = 9 if key == KEY_0 else key - KEY_1  # 0 = level 10
-		if index < level_count and is_unlocked(index):
-			load_level(index)
-		return true
 
 	if key == KEY_U and state == "player_turn" and OS.is_debug_build():
 		debug_level_up()
