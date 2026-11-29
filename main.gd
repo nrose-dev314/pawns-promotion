@@ -6,7 +6,8 @@ extends Node2D
 #            Space/Enter = end turn, R = restart level.
 #  End screens: N = next level, R = replay, 1-9 = pick an unlocked level.
 #  T = toggle danger zone, Esc = back to title screen.
-#  Title screen: C = continue, N = new game.
+#  Title screen: C = continue, N = new game, S = secret boss (once unlocked).
+#  Secret boss unlocks by clearing the last level without ever being defeated.
 #  Progress autosaves after every victory (user://save.json).
 #  Debug builds only: U = instant level up, Delete = erase save.
 # =====================================================================
@@ -14,8 +15,15 @@ extends Node2D
 # ---------- Display ----------
 const TILE_SIZE = 64
 const BOARD_TOP = 150
-const LIGHT = Color("#eeeed2")
-const DARK = Color("#769656")
+# Board themes ("light"/"dark" squares, "bg" = window background).
+# A level can pick one with "theme" in its JSON file; otherwise it's chosen by stage.
+const BOARD_THEMES = {
+	"stone": {"light": Color("#e6e4dc"), "dark": Color("#a19d92"), "bg": Color("#4d4d4d")},
+	"wood":  {"light": Color("#f0d9b5"), "dark": Color("#b58863"), "bg": Color("#3e3329")},
+	"slate": {"light": Color("#dee3e6"), "dark": Color("#8ca2ad"), "bg": Color("#2f3a40")},
+	"final": {"light": Color("#ece6f2"), "dark": Color("#6b5b95"), "bg": Color("#221b2e")},   # Royal throne
+	"secret": {"light": Color("#c9a74f"), "dark": Color("#2e2a33"), "bg": Color("#141216")},  # Obsidian and gold (extra boss)
+}
 const MOVE_HIGHLIGHT = Color(1, 1, 0, 0.35)
 const ATTACK_HIGHLIGHT = Color(1, 0, 0, 0.35)
 const PLAYER_COLOR = Color.WHITE
@@ -24,8 +32,12 @@ const OUTLINE_COLOR = Color("#1a1a1a")
 const PLAYER_HP_COLOR = Color("#2ecc71")
 const ENEMY_HP_COLOR = Color("#e74c3c")
 const GOLD = Color("#f1c40f")
+const XP_COLOR = Color("#5dade2")
+const PANEL_WIDTH = 300           # character panel on the right side of the screen
+const PANEL_MARGIN = 20
 const ENEMY_TURN_DELAY = 0.35  # seconds before enemies act
 const MAX_MESSAGES = 5
+const MAX_ENEMIES = 5
 const SAVE_PATH = "user://save.json"
 const DANGER_COLOR = Color(0.9, 0.1, 0.1, 0.45)   # where enemies can attack
 const REACH_COLOR = Color(0.1, 0.75, 0.2, 0.5)    # where you can attack
@@ -66,13 +78,27 @@ const RANK_LEVELS = {"pawn": 1, "knight": 4, "bishop": 8, "rook": 12, "queen": 1
 const RANK_REGEN = {"pawn": 0, "knight": 5, "bishop": 10, "rook": 15, "queen": 20}
 
 # ---------- Enemy types (placeholder numbers) ----------
+# Each type has its own level-1 stats ("hp", "str", "def") and growth per level
+# ("hp+", "str+", "def+"). A level 1 Rook is stronger than a level 3 Pawn.
+# Levels are set per enemy in the level files: { "type": "rook", "level": 2, ... }
 const ENEMY_TYPES = {
-	"pawn":   {"name": "Pawn",   "max_hp": 12, "strength": 4,  "defense": 1},
-	"knight": {"name": "Knight", "max_hp": 18, "strength": 6,  "defense": 2},
-	"bishop": {"name": "Bishop", "max_hp": 22, "strength": 7,  "defense": 3},
-	"rook":   {"name": "Rook",   "max_hp": 28, "strength": 8,  "defense": 4},
-	"queen":  {"name": "Queen",  "max_hp": 40, "strength": 10, "defense": 5},
+	"pawn":   {"name": "Pawn",   "hp": 12, "str": 5,  "def": 1, "hp+": 3,  "str+": 1.5, "def+": 0.5},
+	"knight": {"name": "Knight", "hp": 20, "str": 8,  "def": 2, "hp+": 4,  "str+": 1.5, "def+": 0.5},
+	"bishop": {"name": "Bishop", "hp": 26, "str": 10, "def": 3, "hp+": 5,  "str+": 2.0, "def+": 0.5},
+	"rook":   {"name": "Rook",   "hp": 34, "str": 12, "def": 4, "hp+": 6,  "str+": 2.0, "def+": 1.0},
+	"queen":  {"name": "Queen",  "hp": 46, "str": 14, "def": 5, "hp+": 8,  "str+": 2.5, "def+": 1.0},
+	# Final boss: moves 1 square any direction, hits all 8 squares around it,
+	# and summons a Pawn every few turns
+	"king":   {"name": "King",   "hp": 70, "str": 16, "def": 7, "hp+": 10, "str+": 2.5, "def+": 1.0,
+			"summon_every": 3},
+	# Secret boss: moves and attacks like a Queen, drawn black with a gold outline
+	"black_queen": {"name": "Black Queen", "piece": "queen",
+			"hp": 100, "str": 20, "def": 9, "hp+": 12, "str+": 2.5, "def+": 1.0,
+			"color": Color("#1a1a1a"), "outline": Color("#f1c40f")},
 }
+const SECRET_LEVEL = -1        # level index used for the secret boss
+const FINAL_LEVEL = 9          # level 10: clearing it flawlessly earns the badge
+const SECRET_PATH = "res://levels/secret.json"
 
 # ---------- Piece shapes (drawn on a 64px tile, centered on 0,0) ----------
 const BASE = ["rect", Vector2(-18, 16), Vector2(36, 7)]
@@ -90,12 +116,12 @@ const PIECE_SHAPES = {
 		BASE,
 	],
 	"bishop": [
-		["circle", Vector2(0, -30), 3.0],
-		["poly", [Vector2(0, -29), Vector2(6, -22), Vector2(9, -14), Vector2(8, -7),
-				Vector2(-8, -7), Vector2(-9, -14), Vector2(-6, -22)]],
-		["rect", Vector2(-10, -7), Vector2(20, 4)],
-		["poly", [Vector2(-7, -3), Vector2(7, -3), Vector2(13, 16), Vector2(-13, 16)]],
-		["slit", Vector2(-1, -22), Vector2(5, -13), 2.0],
+		["circle", Vector2(0, -24), 2.5],
+		["poly", [Vector2(0, -23), Vector2(6, -17), Vector2(8, -11), Vector2(7, -6),
+				Vector2(-7, -6), Vector2(-8, -11), Vector2(-6, -17)]],
+		["rect", Vector2(-9, -6), Vector2(18, 4)],
+		["poly", [Vector2(-6, -2), Vector2(6, -2), Vector2(13, 16), Vector2(-13, 16)]],
+		["slit", Vector2(-1, -18), Vector2(4, -11), 2.0],
 		BASE,
 	],
 	"rook": [
@@ -103,6 +129,15 @@ const PIECE_SHAPES = {
 				Vector2(-3, -22), Vector2(3, -22), Vector2(3, -17), Vector2(9, -17),
 				Vector2(9, -22), Vector2(15, -22), Vector2(15, -8), Vector2(-15, -8)]],
 		["poly", [Vector2(-10, -8), Vector2(10, -8), Vector2(13, 16), Vector2(-13, 16)]],
+		BASE,
+	],
+	"king": [
+		["rect", Vector2(-2.5, -28), Vector2(5, 12)],
+		["rect", Vector2(-7, -24), Vector2(14, 4.5)],
+		["poly", [Vector2(-13, -14), Vector2(-6, -17), Vector2(0, -15), Vector2(6, -17),
+				Vector2(13, -14), Vector2(9, -3), Vector2(-9, -3)]],
+		["rect", Vector2(-10, -3), Vector2(20, 4)],
+		["poly", [Vector2(-7, 1), Vector2(7, 1), Vector2(13, 16), Vector2(-13, 16)]],
 		BASE,
 	],
 	"queen": [
@@ -120,6 +155,8 @@ const PIECE_SHAPES = {
 var char_level = 1
 var xp = 0                     # XP toward the next level
 var cleared = {}               # level index -> true
+var defeats = 0                # times defeated this run (secret unlock needs 0)
+var secret_unlocked = false
 var level_count = 0
 
 # ---------- Current level ----------
@@ -128,6 +165,8 @@ var level_name = ""
 var level_xp = 0
 var layout: Array = []
 var board_width = 0
+var board_light = Color.WHITE
+var board_dark = Color.GRAY
 var player_start = Vector2i.ZERO
 var enemy_setup: Array = []
 
@@ -142,10 +181,15 @@ var state = "title"            # title, player_turn, enemy_turn, won, lost
 var messages: Array = []
 var reward_lines: Array = []   # shown on the victory screen
 var popups: Array = []         # floating damage numbers
+var checkmate = false          # beat the final level (King)
+var confetti: Array = []
 var deaths: Array = []         # death animations in progress
 var show_danger = true
 var show_help = false
 var has_save = false
+var fight_started = false      # player has acted in this level (leaving now = defeat)
+var pending_confirm = ""       # "restart" or "menu" while waiting for a second key press
+var last_fight_abandoned = false
 var confirm_new_game = false
 
 
@@ -168,6 +212,9 @@ func continue_game():
 	load_progress()
 	load_level(first_unfinished_level())
 	log_message("Progress loaded: Lv %d %s" % [char_level, player_rank().capitalize()])
+	if last_fight_abandoned:
+		log_message("Your last battle was left unfinished and counted as a defeat.")
+		last_fight_abandoned = false
 
 
 func new_game():
@@ -178,6 +225,9 @@ func new_game():
 	char_level = 1
 	xp = 0
 	cleared.clear()
+	defeats = 0
+	secret_unlocked = false
+	fight_started = false
 	load_level(0)
 
 
@@ -191,6 +241,10 @@ func go_to_title():
 
 
 func handle_title_key(key: Key) -> bool:
+	if key == KEY_S and has_save and secret_unlocked:
+		load_progress()
+		load_level(SECRET_LEVEL)
+		return true
 	var start_key = key == KEY_ENTER or key == KEY_SPACE
 	if has_save and (key == KEY_C or start_key):
 		continue_game()
@@ -210,7 +264,11 @@ func handle_title_key(key: Key) -> bool:
 # =====================================================================
 
 func save_progress():
-	var data = {"char_level": char_level, "xp": xp, "cleared": cleared.keys()}
+	var data = {
+		"char_level": char_level, "xp": xp, "cleared": cleared.keys(),
+		"defeats": defeats, "secret_unlocked": secret_unlocked,
+		"fight_in_progress": fight_started and not in_secret(),
+	}
 	var file = FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if file == null:
 		push_error("Could not write save file")
@@ -233,7 +291,49 @@ func load_progress() -> bool:
 	cleared.clear()
 	for index in data.get("cleared", []):
 		cleared[int(index)] = true
+	defeats = int(data.get("defeats", 0))
+	secret_unlocked = bool(data.get("secret_unlocked", false))
+	if not cleared.has(FINAL_LEVEL):
+		secret_unlocked = false  # fixes saves that unlocked it early (before level 10 existed)
+	if data.get("fight_in_progress", false):
+		# The game was closed in the middle of a fight: that counts as a defeat
+		defeats += 1
+		fight_started = false
+		last_fight_abandoned = true
+		save_progress()
 	return true
+
+
+# Flawless run still in progress (no defeats yet, badge not earned yet)
+func is_flawless() -> bool:
+	return defeats == 0 and not secret_unlocked
+
+
+# The Flawless badge is earned by clearing the last level without a defeat.
+# Once earned it stays, even if the player is defeated later.
+func has_flawless_badge() -> bool:
+	return secret_unlocked
+
+
+# Called on the player's first move or attack in a level
+func mark_fight_started():
+	if fight_started or in_secret():
+		return
+	fight_started = true
+	save_progress()
+
+
+# Leaving a fight early (restart or menu) counts as a defeat
+func abandon_fight():
+	if fight_started and not in_secret():
+		defeats += 1
+	fight_started = false
+	save_progress()
+
+
+# Restarting or leaving mid-fight on a flawless run needs a second key press
+func needs_confirm() -> bool:
+	return state == "player_turn" and fight_started and is_flawless() and not in_secret()
 
 
 # The first level not yet cleared (or the last level if all are cleared)
@@ -249,7 +349,21 @@ func first_unfinished_level() -> int:
 # =====================================================================
 
 func level_path(index: int) -> String:
+	if index == SECRET_LEVEL:
+		return SECRET_PATH
 	return "res://levels/level_%02d.json" % (index + 1)
+
+
+func in_secret() -> bool:
+	return current_level == SECRET_LEVEL
+
+
+func regular_cleared_count() -> int:
+	var count = 0
+	for index in cleared.keys():
+		if index >= 0:
+			count += 1
+	return count
 
 
 func to_cell(value) -> Vector2i:
@@ -269,6 +383,10 @@ func load_level(index: int):
 	current_level = index
 	level_name = data.get("name", "Level %d" % (index + 1))
 	level_xp = int(data.get("xp", 100))
+	var theme = BOARD_THEMES[data.get("theme", default_theme(index))]
+	board_light = theme["light"]
+	board_dark = theme["dark"]
+	RenderingServer.set_default_clear_color(theme["bg"])
 	layout = data["layout"]
 	player_start = to_cell(data["player_start"])
 	enemy_setup = data["enemies"]
@@ -279,7 +397,8 @@ func load_level(index: int):
 
 	# Center the board horizontally
 	var screen = get_viewport_rect().size
-	position = Vector2(roundf((screen.x - board_width * TILE_SIZE) / 2.0), BOARD_TOP)
+	var play_width = screen.x - PANEL_WIDTH - PANEL_MARGIN * 2
+	position = Vector2(roundf((play_width - board_width * TILE_SIZE) / 2.0) + PANEL_MARGIN, BOARD_TOP)
 	reset_level()
 
 
@@ -289,10 +408,10 @@ func reset_level():
 	enemies.clear()
 	for setup in enemy_setup:
 		var type = setup["type"]
-		var enemy = ENEMY_TYPES[type].duplicate()
-		enemy["type"] = type
+		var enemy = make_enemy(type, int(setup.get("level", 1)))
+		if setup.has("summon_level"):
+			enemy["summon_level"] = int(setup["summon_level"])
 		enemy["pos"] = to_cell(setup["pos"])
-		enemy["hp"] = enemy["max_hp"]
 		enemies.append(enemy)
 	has_moved = false
 	has_attacked = false
@@ -301,9 +420,41 @@ func reset_level():
 	messages.clear()
 	reward_lines.clear()
 	popups.clear()
+	fight_started = false
+	pending_confirm = ""
 	deaths.clear()
-	log_message("Level %d: %s" % [current_level + 1, level_name])
+	checkmate = false
+	confetti.clear()
+	if in_secret():
+		log_message("SECRET BATTLE: %s" % level_name)
+	else:
+		log_message("Level %d: %s" % [current_level + 1, level_name])
 	queue_redraw()
+
+
+# Stages: levels 1-3 stone, 4-6 wood, 7-9 slate, 10+ final
+func default_theme(index: int) -> String:
+	if index < 3:
+		return "stone"
+	if index < 6:
+		return "wood"
+	if index < 9:
+		return "slate"
+	return "final"
+
+
+# Creates an enemy of this type at the given level
+func make_enemy(type: String, level: int) -> Dictionary:
+	var stats = ENEMY_TYPES[type]
+	var enemy = stats.duplicate()
+	enemy["type"] = stats.get("piece", type)  # how it moves, attacks and looks
+	enemy["level"] = level
+	var steps = level - 1
+	enemy["max_hp"] = roundi(stats["hp"] + stats["hp+"] * steps)
+	enemy["strength"] = roundi(stats["str"] + stats["str+"] * steps)
+	enemy["defense"] = roundi(stats["def"] + stats["def+"] * steps)
+	enemy["hp"] = enemy["max_hp"]
+	return enemy
 
 
 func is_unlocked(index: int) -> bool:
@@ -368,12 +519,27 @@ func gain_xp(amount: int) -> Array:
 
 func win_level():
 	state = "won"
+	fight_started = false
 	var first_clear = not cleared.has(current_level)
 	var reward = level_xp if first_clear else roundi(level_xp * REPLAY_XP_MULT)
 	cleared[current_level] = true
 	reward_lines.clear()
 	reward_lines.append("+%d XP %s" % [reward, "(first clear)" if first_clear else "(replay, 50%)"])
 	reward_lines.append_array(gain_xp(reward))
+
+	if current_level == FINAL_LEVEL:
+		checkmate = true
+		reward_lines.insert(0, "You defeated the King and claimed the throne!")
+		start_confetti()
+
+	if in_secret():
+		reward_lines.append("You defeated the Black Queen!")
+	elif current_level == FINAL_LEVEL and defeats == 0 and not secret_unlocked:
+		secret_unlocked = true
+		reward_lines.append("FLAWLESS BADGE EARNED: you cleared every level without being defeated!")
+		reward_lines.append("SECRET UNLOCKED")
+		reward_lines.append("A dark challenger awaits... press S to face the Black Queen")
+
 	save_progress()
 	reward_lines.append("Progress saved")
 
@@ -441,7 +607,7 @@ func is_on_ray(diff: Vector2i, dir: Vector2i) -> bool:
 # Each rule is [directions, max squares]
 func move_rules(type: String) -> Array:
 	match type:
-		"bishop":
+		"bishop", "king":
 			return [[ORTHOGONAL, 1], [DIAGONAL, 1]]
 		"rook":
 			return [[ORTHOGONAL, 2], [DIAGONAL, 1]]
@@ -582,6 +748,8 @@ func can_attack_from(pos: Vector2i, type: String) -> bool:
 			return line_clear_to_player(pos, ORTHOGONAL)
 		"queen":
 			return line_clear_to_player(pos, DIAGONAL) or line_clear_to_player(pos, ORTHOGONAL)
+		"king":
+			return DIAGONAL.has(diff) or ORTHOGONAL.has(diff)
 	return false
 
 
@@ -629,6 +797,9 @@ func attacked_cells(pos: Vector2i, type: String, ignore: Vector2i) -> Array:
 		"queen":
 			cells = ray_cells(pos, DIAGONAL, ignore)
 			cells.append_array(ray_cells(pos, ORTHOGONAL, ignore))
+		"king":
+			for d in ORTHOGONAL + DIAGONAL:
+				cells.append(pos + d)
 	var result = []
 	for cell in cells:
 		if is_tile(cell):
@@ -737,7 +908,33 @@ func run_enemy_turn():
 			if player_hp <= 0:
 				player_hp = 0
 				state = "lost"
+				fight_started = false
+				if not in_secret():
+					defeats += 1
+					save_progress()
 				return
+
+	run_summons()
+
+
+# Bosses with "summon_every" call in a Pawn next to them every few turns
+func run_summons():
+	var summoners = []
+	for enemy in enemies:
+		if enemy.has("summon_every") and turn_number % int(enemy["summon_every"]) == 0:
+			summoners.append(enemy)
+	for boss in summoners:
+		if enemies.size() >= MAX_ENEMIES:
+			return
+		for dir in ORTHOGONAL + DIAGONAL:
+			var cell = boss["pos"] + dir
+			if can_move_to(cell):
+				var pawn = make_enemy("pawn", int(boss.get("summon_level", boss["level"])))
+				pawn["pos"] = cell
+				enemies.append(pawn)
+				add_popup(cell, "+Pawn", GOLD)
+				log_message("The %s summons a Pawn!" % boss["name"])
+				break
 
 
 # =====================================================================
@@ -798,6 +995,10 @@ func _process(delta):
 			enemy["shake"] = maxf(0.0, enemy["shake"] - delta)
 			animating = true
 
+	if checkmate and state == "won" and not confetti.is_empty():
+		update_confetti(delta)
+		animating = true
+
 	if not deaths.is_empty():
 		for death in deaths:
 			death["age"] += delta
@@ -806,6 +1007,39 @@ func _process(delta):
 
 	if animating:
 		queue_redraw()
+
+
+# Gold, white and purple confetti for the Checkmate screen
+func start_confetti():
+	confetti.clear()
+	var screen = get_viewport_rect().size
+	var colors = [GOLD, Color.WHITE, Color("#9b7fd4"), Color("#f7dc6f")]
+	for i in 90:
+		confetti.append({
+			"pos": Vector2(randf() * screen.x, randf_range(-screen.y, 0)),
+			"speed": randf_range(70, 160),
+			"drift": randf_range(-30, 30),
+			"angle": randf() * TAU,
+			"spin": randf_range(-5, 5),
+			"color": colors[i % colors.size()],
+			"size": Vector2(randf_range(5, 9), randf_range(9, 14)),
+		})
+
+
+func update_confetti(delta: float):
+	var screen_h = get_viewport_rect().size.y
+	for c in confetti:
+		c["pos"] += Vector2(c["drift"], c["speed"]) * delta
+		c["angle"] += c["spin"] * delta
+		if c["pos"].y > screen_h + 20:
+			c["pos"] = Vector2(c["pos"].x, -20)  # loop back to the top
+
+
+func draw_confetti():
+	for c in confetti:
+		draw_set_transform(-position + c["pos"], c["angle"])
+		draw_rect(Rect2(-c["size"] / 2, c["size"]), c["color"])
+	draw_set_transform(Vector2.ZERO, 0.0)
 
 
 # Side-to-side shake with a smaller up-and-down bounce, fading out over time
@@ -949,6 +1183,8 @@ func draw_death(death: Dictionary):
 	var total: float = DEATH_TIME[death["kind"]]
 	var center = cell_center(death["pos"])
 	var type: String = death["type"]
+	var body: Color = death.get("color", ENEMY_COLOR)
+	var line: Color = death.get("outline", OUTLINE_COLOR)
 
 	match death["kind"]:
 		"fall":
@@ -959,7 +1195,7 @@ func draw_death(death: Dictionary):
 			var alpha = 1.0 if age < tip_time else 1.0 - (age - tip_time) / (total - tip_time)
 			var base = Vector2(0, 23 * TILE_SIZE / 64.0)
 			draw_set_transform(center + base, angle)
-			draw_piece(type, -base, faded(ENEMY_COLOR, alpha), faded(OUTLINE_COLOR, alpha))
+			draw_piece(type, -base, faded(body, alpha), faded(line, alpha))
 
 		"slice":
 			var cut: Vector2 = death["cut"]
@@ -968,8 +1204,8 @@ func draw_death(death: Dictionary):
 			var bottom = clip_to(piece_polygons(type, 1.0), half_plane(pivot, cut, -1.0))
 			var slide = clampf((age - 0.12) / 0.4, 0.0, 1.0)
 			var alpha = clampf(1.0 - (age - 0.5) / (total - 0.5), 0.0, 1.0)
-			var fill = faded(ENEMY_COLOR, alpha)
-			var edge = faded(OUTLINE_COLOR, alpha)
+			var fill = faded(body, alpha)
+			var edge = faded(line, alpha)
 			# Bottom half stays put
 			draw_set_transform(center, 0.0)
 			draw_polys(bottom, fill, edge)
@@ -986,14 +1222,14 @@ func draw_death(death: Dictionary):
 		"crumble":
 			if age < CRUMBLE_DELAY:
 				# Shake in one piece first
-				draw_piece(type, center + shake_offset(death), ENEMY_COLOR, OUTLINE_COLOR)
+				draw_piece(type, center + shake_offset(death), body, line)
 			else:
 				var t = age - CRUMBLE_DELAY
 				var alpha = clampf(1.0 - t / (total - CRUMBLE_DELAY), 0.0, 1.0)
 				for chunk in death["chunks"]:
 					var pos = center + chunk["mid"] + chunk["vel"] * t + Vector2(0, GRAVITY * t * t / 2)
 					draw_set_transform(pos, chunk["spin"] * t)
-					draw_polys(chunk["polys"], faded(ENEMY_COLOR, alpha), faded(OUTLINE_COLOR, alpha))
+					draw_polys(chunk["polys"], faded(body, alpha), faded(line, alpha))
 
 	draw_set_transform(Vector2.ZERO, 0.0)  # back to normal drawing
 
@@ -1022,13 +1258,21 @@ func draw_title_screen(font: Font):
 	var y = 420
 	if has_save:
 		var info = "C = Continue    (Lv %d %s, %d of %d levels cleared)" % [
-			char_level, player_rank().capitalize(), cleared.size(), level_count,
+			char_level, player_rank().capitalize(), regular_cleared_count(), level_count,
 		]
 		draw_string(font, top_left + Vector2(0, y), info,
 			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
 		y += 44
 		draw_string(font, top_left + Vector2(0, y), "N = New Game",
 			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, Color.WHITE)
+		if secret_unlocked:
+			y += 44
+			draw_string(font, top_left + Vector2(0, y), "S = Secret Boss: the Black Queen",
+				HORIZONTAL_ALIGNMENT_CENTER, screen.x, 26, GOLD)
+			y += 28
+			draw_string(font, top_left + Vector2(0, y),
+				"FLAWLESS BADGE: earned for clearing every level without being defeated",
+				HORIZONTAL_ALIGNMENT_CENTER, screen.x, 16, Color(1, 1, 1, 0.6))
 		if confirm_new_game:
 			y += 40
 			draw_string(font, top_left + Vector2(0, y),
@@ -1066,6 +1310,131 @@ func _draw_piece_shape(type: String, c: Vector2, size_mult: float, color: Color,
 					draw_line(c + part[1] * k, c + part[2] * k, detail_color, part[3] * k)
 
 
+# "LVL" with the level number underneath, drawn on the body of a piece
+func draw_level_label(font: Font, center: Vector2, level: int, color: Color, outline: Color):
+	var k = TILE_SIZE / 64.0
+	var left = center.x - 20 * k
+	var width = 40 * k
+	var lines = [["LVL", 5.0, 9], [str(level), 16.0, 12]]  # text, baseline offset, font size
+	for line in lines:
+		var pos = Vector2(left, center.y + line[1] * k)
+		var font_size = roundi(line[2] * k)
+		if outline.a > 0.0:
+			draw_string_outline(font, pos, line[0], HORIZONTAL_ALIGNMENT_CENTER, width,
+				font_size, 3, outline)
+		draw_string(font, pos, line[0], HORIZONTAL_ALIGNMENT_CENTER, width, font_size, color)
+
+
+# =====================================================================
+#  Character panel (right side): portrait, rank, level, HP, XP, stats
+# =====================================================================
+
+# Highest value each stat can reach (at level 20), used to scale the stat bars
+func stat_max(stat: String) -> float:
+	match stat:
+		"STR":
+			return BASE_STRENGTH + (MAX_LEVEL - 1) * STRENGTH_PER_LEVEL
+		"DEF":
+			return BASE_DEFENSE + floori((MAX_LEVEL - 1) / 2.0)
+		"LUCK":
+			return BASE_LUCK + (MAX_LEVEL - 1) * LUCK_PER_LEVEL
+		"REGEN":
+			return RANK_REGEN["queen"]
+	return 1.0
+
+
+func next_promotion_text() -> String:
+	var index = RANKS.find(player_rank())
+	if index >= RANKS.size() - 1:
+		return "Fully promoted"
+	var next_rank = RANKS[index + 1]
+	return "Next: %s at Lv %d" % [next_rank.capitalize(), RANK_LEVELS[next_rank]]
+
+
+# A labeled bar: label on the left, bar in the middle, value text on the right
+func draw_panel_bar(font: Font, pos: Vector2, width: float, label: String, ratio: float,
+		value_text: String, color: Color):
+	var label_w = 64.0
+	var value_w = 70.0
+	var bar = Rect2(pos + Vector2(label_w, -11), Vector2(width - label_w - value_w, 12))
+	draw_string(font, pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1, 1, 1, 0.8))
+	draw_rect(bar, Color(0, 0, 0, 0.5))
+	draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(ratio, 0.0, 1.0), bar.size.y)), color)
+	draw_rect(bar, Color(1, 1, 1, 0.25), false, 1.0)
+	draw_string(font, Vector2(bar.end.x + 8, pos.y), value_text,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
+
+
+func draw_character_panel(font: Font):
+	var screen = get_viewport_rect().size
+	var panel = Rect2(Vector2(screen.x - PANEL_WIDTH - PANEL_MARGIN, PANEL_MARGIN) - position,
+		Vector2(PANEL_WIDTH, screen.y - PANEL_MARGIN * 2))
+	draw_rect(panel, Color(0, 0, 0, 0.35))
+	draw_rect(panel, Color(1, 1, 1, 0.15), false, 1.0)
+	var x = panel.position.x + 20
+	var inner = panel.size.x - 40
+	var y = panel.position.y
+
+	# Portrait (placeholder: the current rank's piece drawn large)
+	var portrait = Rect2(Vector2(x, y + 20), Vector2(inner, 190))
+	draw_rect(portrait, Color(0, 0, 0, 0.45))
+	draw_rect(portrait, GOLD, false, 2.0)
+	draw_set_transform(portrait.get_center() + Vector2(0, -4), 0.0, Vector2(2.6, 2.6))
+	draw_piece(player_rank(), Vector2.ZERO, PLAYER_COLOR, OUTLINE_COLOR)
+	draw_set_transform(Vector2.ZERO, 0.0)
+	draw_string(font, portrait.position + Vector2(0, portrait.size.y - 8), "placeholder art",
+		HORIZONTAL_ALIGNMENT_CENTER, portrait.size.x, 12, Color(1, 1, 1, 0.35))
+
+	# Rank and level
+	y = portrait.end.y
+	draw_string(font, Vector2(x, y + 36), player_rank().to_upper(),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 28, GOLD)
+	draw_string(font, Vector2(x, y + 36), "Level %d" % char_level,
+		HORIZONTAL_ALIGNMENT_RIGHT, inner, 22, Color.WHITE)
+
+	# HP and XP
+	y += 70
+	draw_panel_bar(font, Vector2(x, y), inner, "HP", float(player_hp) / max_hp(),
+		"%d/%d" % [player_hp, max_hp()], PLAYER_HP_COLOR)
+	y += 28
+	var xp_ratio = 1.0 if char_level >= MAX_LEVEL else float(xp) / xp_to_next()
+	var xp_text = "MAX" if char_level >= MAX_LEVEL else "%d%%" % floori(xp_ratio * 100)
+	draw_panel_bar(font, Vector2(x, y), inner, "XP", xp_ratio, xp_text, XP_COLOR)
+	if char_level < MAX_LEVEL:
+		y += 18
+		draw_string(font, Vector2(x, y), "%d / %d XP to level %d" % [xp, xp_to_next(), char_level + 1],
+			HORIZONTAL_ALIGNMENT_RIGHT, inner, 12, Color(1, 1, 1, 0.5))
+
+	# Stat graph
+	y += 34
+	draw_string(font, Vector2(x, y), "STATS", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1, 0.5))
+	var stats = [
+		["STR", strength(), str(strength()), Color("#e67e22")],
+		["DEF", defense(), str(defense()), Color("#95a5a6")],
+		["LUCK", luck(), "%d%%" % luck(), Color("#f1c40f")],
+		["REGEN", RANK_REGEN[player_rank()], "+%d" % RANK_REGEN[player_rank()], PLAYER_HP_COLOR],
+	]
+	for stat in stats:
+		y += 28
+		draw_panel_bar(font, Vector2(x, y), inner, stat[0], stat[1] / stat_max(stat[0]),
+			stat[2], stat[3])
+
+	# Next promotion and badge
+	y += 40
+	draw_string(font, Vector2(x, y), next_promotion_text(),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.75))
+	var tag = ""
+	var tag_color = GOLD
+	if has_flawless_badge():
+		tag = "FLAWLESS BADGE"
+	elif is_flawless() and not in_secret():
+		tag = "FLAWLESS RUN"
+		tag_color = Color(GOLD, 0.75)
+	if tag != "":
+		y += 30
+		draw_string(font, Vector2(x, y), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, tag_color)
+
+
 func draw_hp_bar(cell: Vector2i, hp: int, max_value: int, color: Color):
 	var r = cell_rect(cell)
 	var width = r.size.x - 12
@@ -1086,9 +1455,11 @@ const HELP_LINES = [
 	["Red outlines: squares enemies can attack right now. Avoid them!", "red"],
 	["Press Space to end your turn early. Then every enemy moves and attacks.", ""],
 	["", ""],
-	["Win levels to earn XP (replays give 50%). Level up to get stronger.", ""],
+	["Win levels to earn XP (replayed levels give 50%). Level up to get stronger.", ""],
 	["Promotions: Knight at Lv 4, Bishop at Lv 8, Rook at Lv 12, Queen at Lv 15.", "gold"],
-	["Each rank adds new attacks. Bishops, Rooks and Queens hit whole lines.", ""],
+	["Each rank adds new attacks. Bishops, Rooks, and Queens hit whole lines of enemies.", ""],
+	["", ""],
+	["Do you have what it takes to beat the King?", "gold"],
 	["", ""],
 	["Space = end turn   R = restart   T = outlines   H = this help   Esc = menu", "dim"],
 	["Press any key or click to close", "dim"],
@@ -1099,7 +1470,7 @@ func draw_help(font: Font):
 	var screen = get_viewport_rect().size
 	var top_left = -position
 	draw_rect(Rect2(top_left, screen), Color(0, 0, 0, 0.8))
-	var panel = Rect2(top_left + Vector2(screen.x / 2 - 420, 55), Vector2(840, 540))
+	var panel = Rect2(top_left + Vector2(screen.x / 2 - 470, 30), Vector2(940, 590))
 	draw_rect(panel, Color("#262626"))
 	draw_rect(panel, GOLD, false, 2.0)
 
@@ -1140,7 +1511,7 @@ func _draw():
 	for y in layout.size():
 		for x in layout[y].length():
 			if layout[y][x] == "#":
-				var color = LIGHT if (x + y) % 2 == 0 else DARK
+				var color = board_light if (x + y) % 2 == 0 else board_dark
 				draw_rect(cell_rect(Vector2i(x, y)), color)
 
 	# Highlights (player's turn only)
@@ -1169,31 +1540,31 @@ func _draw():
 	# Enemies
 	for enemy in enemies:
 		var center = cell_center(enemy["pos"]) + shake_offset(enemy)
-		draw_piece(enemy["type"], center, ENEMY_COLOR, OUTLINE_COLOR)
+		draw_piece(enemy["type"], center, enemy.get("color", ENEMY_COLOR), enemy.get("outline", OUTLINE_COLOR))
+		var label_color = enemy.get("outline", Color.WHITE) if enemy.has("color") else Color.WHITE
+		draw_level_label(font, center, enemy["level"], label_color, OUTLINE_COLOR)
 		draw_hp_bar(enemy["pos"], enemy["hp"], enemy["max_hp"], ENEMY_HP_COLOR)
 
 	# Death animations
 	for death in deaths:
 		draw_death(death)
 
-	# Status lines above the board
-	var xp_text = "MAX" if char_level >= MAX_LEVEL else "%d/%d" % [xp, xp_to_next()]
-	var line1 = "Level %d: %s        Lv %d %s    HP %d/%d    XP %s" % [
-		current_level + 1, level_name, char_level, player_rank().capitalize(),
-		player_hp, max_hp(), xp_text,
-	]
-	var line2 = "Turn %d    Move: %s    Attack: %s    STR %d  DEF %d  LUCK %d%%" % [
+	# Status lines above the board (character info is in the panel on the right)
+	var level_label = "SECRET" if in_secret() else "Level %d" % (current_level + 1)
+	var line1 = "%s: %s" % [level_label, level_name]
+	var line2 = "Turn %d    Move: %s    Attack: %s" % [
 		turn_number,
 		"used" if has_moved else "ready",
 		"used" if has_attacked else "ready",
-		strength(), defense(), luck(),
 	]
 	if state == "enemy_turn":
 		line2 = "Turn %d    Enemy turn..." % turn_number
 	var help = "Space = end turn    R = restart    T = outlines on/off    H = how to play    Esc = menu"
-	draw_string(font, Vector2(0, -78), line1, HORIZONTAL_ALIGNMENT_LEFT, -1, 19, Color.WHITE)
+	draw_string(font, Vector2(0, -80), line1, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color.WHITE)
 	draw_string(font, Vector2(0, -50), line2, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
 	draw_string(font, Vector2(0, -22), help, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.65))
+
+	draw_character_panel(font)
 
 	# Message log below the board
 	var log_y = layout.size() * TILE_SIZE + 26
@@ -1223,16 +1594,26 @@ func _draw():
 		var top_left = -position
 		var mid_y = screen.y / 2
 		draw_rect(Rect2(top_left, screen), Color(0, 0, 0, 0.7))
+		if checkmate and state == "won":
+			draw_confetti()
 
 		var title = "VICTORY!" if state == "won" else "DEFEATED"
 		var title_color = GOLD if state == "won" else ENEMY_HP_COLOR
+		var title_size = 56
+		if checkmate and state == "won":
+			title = "CHECKMATE!"
+			title_size = 72
+		draw_string_outline(font, top_left + Vector2(0, mid_y - 70), title,
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x, title_size, 8, Color(0, 0, 0, 0.8))
 		draw_string(font, top_left + Vector2(0, mid_y - 70), title,
-			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 56, title_color)
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x, title_size, title_color)
 
 		var text_y = mid_y - 25
 		if state == "won":
 			for line in reward_lines:
-				var line_color = GOLD if line.begins_with("PROMOTED") else Color.WHITE
+				var highlight = (line.begins_with("PROMOTED") or line.begins_with("FLAWLESS")
+						or line.begins_with("SECRET") or line.begins_with("You defeated the King"))
+				var line_color = GOLD if highlight else Color.WHITE
 				draw_string(font, top_left + Vector2(0, text_y), line,
 					HORIZONTAL_ALIGNMENT_CENTER, screen.x, 24, line_color)
 				text_y += 32
@@ -1240,13 +1621,37 @@ func _draw():
 		var controls = "R = retry"
 		if state == "won":
 			controls = "R = replay"
-			if current_level + 1 < level_count:
+			if in_secret():
+				controls = "Secret cleared!    " + controls
+			elif current_level + 1 < level_count:
 				controls = "N = next level    " + controls
 			else:
 				controls = "All levels cleared!    " + controls
-		controls += "    1-%d = pick an unlocked level    Esc = menu" % mini(level_count, 9)
+			if secret_unlocked and not in_secret():
+				controls += "    S = secret boss"
+		controls += "    Esc = menu"
+		var pick_hint = "Number keys: jump to any unlocked level"
+		if level_count >= 10:
+			pick_hint += " (0 = level 10)"
+		draw_string(font, top_left + Vector2(0, text_y + 50), pick_hint,
+			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 16, Color(1, 1, 1, 0.55))
 		draw_string(font, top_left + Vector2(0, text_y + 20), controls,
 			HORIZONTAL_ALIGNMENT_CENTER, screen.x, 20, Color(1, 1, 1, 0.8))
+
+	# Restart / menu confirmation banner across the middle of the board
+	if pending_confirm != "":
+		var board_px = Vector2(board_width * TILE_SIZE, layout.size() * TILE_SIZE)
+		var banner = Rect2(Vector2(-40, board_px.y / 2 - 50), Vector2(board_px.x + 80, 100))
+		draw_rect(banner, Color(0, 0, 0, 0.85))
+		draw_rect(banner, GOLD, false, 2.0)
+		var what = "Restarting" if pending_confirm == "restart" else "Leaving"
+		var key_name = "R" if pending_confirm == "restart" else "Esc"
+		draw_string(font, banner.position + Vector2(0, 40),
+			"%s now counts as a defeat and ends your FLAWLESS RUN." % what,
+			HORIZONTAL_ALIGNMENT_CENTER, banner.size.x, 19, Color.WHITE)
+		draw_string(font, banner.position + Vector2(0, 72),
+			"Press %s again to confirm, or any other key to cancel." % key_name,
+			HORIZONTAL_ALIGNMENT_CENTER, banner.size.x, 17, GOLD)
 
 	if show_help:
 		draw_help(font)
@@ -1274,6 +1679,11 @@ func _unhandled_input(event):
 		return
 
 	if event.is_action_pressed("ui_accept"):
+		if pending_confirm != "":
+			pending_confirm = ""
+			queue_redraw()
+			return
+		mark_fight_started()
 		end_player_turn()
 		return
 
@@ -1294,8 +1704,29 @@ func handle_key(key: Key) -> bool:
 	if state == "enemy_turn":
 		return false
 
+	# A pending confirmation: same key confirms, any other key cancels
+	if pending_confirm != "":
+		var confirmed = ((pending_confirm == "restart" and key == KEY_R)
+				or (pending_confirm == "menu" and key == KEY_ESCAPE))
+		var action = pending_confirm
+		pending_confirm = ""
+		queue_redraw()
+		if confirmed:
+			abandon_fight()
+			if action == "restart":
+				reset_level()
+			else:
+				go_to_title()
+		return true
+
 	if key == KEY_ESCAPE:
-		go_to_title()
+		if needs_confirm():
+			pending_confirm = "menu"
+			queue_redraw()
+		else:
+			if state == "player_turn":
+				abandon_fight()
+			go_to_title()
 		return true
 
 	if key == KEY_T:
@@ -1304,16 +1735,26 @@ func handle_key(key: Key) -> bool:
 		return true
 
 	if key == KEY_R:
-		reset_level()
+		if needs_confirm():
+			pending_confirm = "restart"
+			queue_redraw()
+		else:
+			if state == "player_turn":
+				abandon_fight()
+			reset_level()
 		return true
 
 	if state == "won" and key == KEY_N:
-		if current_level + 1 < level_count:
+		if not in_secret() and current_level + 1 < level_count:
 			load_level(current_level + 1)
 		return true
 
-	if (state == "won" or state == "lost") and key >= KEY_1 and key <= KEY_9:
-		var index = key - KEY_1
+	if (state == "won" or state == "lost") and key == KEY_S and secret_unlocked:
+		load_level(SECRET_LEVEL)
+		return true
+
+	if (state == "won" or state == "lost") and ((key >= KEY_1 and key <= KEY_9) or key == KEY_0):
+		var index = 9 if key == KEY_0 else key - KEY_1  # 0 = level 10
 		if index < level_count and is_unlocked(index):
 			load_level(index)
 		return true
@@ -1331,10 +1772,16 @@ func handle_key(key: Key) -> bool:
 
 
 func handle_click(cell: Vector2i):
+	if pending_confirm != "":
+		pending_confirm = ""  # clicking cancels a pending restart/menu
+		queue_redraw()
+		return
 	if enemy_index_at(cell) != -1:
-		if not has_attacked:
+		if not has_attacked and not attack_for(cell).is_empty():
+			mark_fight_started()
 			player_attack(cell)
 	elif not has_moved and move_targets(player_pos, player_rank()).has(cell):
+		mark_fight_started()
 		player_pos = cell
 		has_moved = true
 	queue_redraw()

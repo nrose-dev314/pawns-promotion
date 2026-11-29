@@ -1,5 +1,6 @@
 {
 	"name": "The Long Diagonal",
+	"theme": "wood",
 	"xp": 210,
 	"layout": [
 		"#######...",
@@ -9,11 +10,42 @@
 		"..########",
 		"...#######"
 	],
-	"player_start": [1, 2],
+	"player_start": [
+		1,
+		2
+	],
 	"enemies": [
-		{ "type": "bishop", "pos": [8, 4] },
-		{ "type": "knight", "pos": [9, 3] },
-		{ "type": "pawn", "pos": [4, 0] },
-		{ "type": "pawn", "pos": [5, 5] }
+		{
+			"type": "bishop",
+			"pos": [
+				8,
+				4
+			],
+			"level": 1
+		},
+		{
+			"type": "knight",
+			"pos": [
+				9,
+				3
+			],
+			"level": 2
+		},
+		{
+			"type": "pawn",
+			"pos": [
+				4,
+				0
+			],
+			"level": 3
+		},
+		{
+			"type": "pawn",
+			"pos": [
+				5,
+				5
+			],
+			"level": 3
+		}
 	]
 }

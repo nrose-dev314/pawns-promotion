@@ -1,0 +1,51 @@
+{
+	"name": "Queen's Guard",
+	"theme": "slate",
+	"xp": 340,
+	"layout": [
+		"#.##..##.#",
+		"##########",
+		"##.####.##",
+		"##.####.##",
+		"##########",
+		"#.##..##.#"
+	],
+	"player_start": [
+		4,
+		4
+	],
+	"enemies": [
+		{
+			"type": "queen",
+			"pos": [
+				3,
+				0
+			],
+			"level": 1
+		},
+		{
+			"type": "rook",
+			"pos": [
+				9,
+				2
+			],
+			"level": 2
+		},
+		{
+			"type": "bishop",
+			"pos": [
+				0,
+				3
+			],
+			"level": 3
+		},
+		{
+			"type": "knight",
+			"pos": [
+				6,
+				1
+			],
+			"level": 4
+		}
+	]
+}

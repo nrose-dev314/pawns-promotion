@@ -1,5 +1,6 @@
 {
 	"name": "First Steps",
+	"theme": "stone",
 	"xp": 100,
 	"layout": [
 		"..####..",
@@ -9,9 +10,26 @@
 		".######.",
 		"..####.."
 	],
-	"player_start": [3, 4],
+	"player_start": [
+		3,
+		4
+	],
 	"enemies": [
-		{ "type": "pawn", "pos": [2, 0] },
-		{ "type": "pawn", "pos": [5, 1] }
+		{
+			"type": "pawn",
+			"pos": [
+				2,
+				0
+			],
+			"level": 1
+		},
+		{
+			"type": "pawn",
+			"pos": [
+				5,
+				1
+			],
+			"level": 1
+		}
 	]
 }

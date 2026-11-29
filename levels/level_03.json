@@ -1,5 +1,6 @@
 {
 	"name": "Enter the Knight",
+	"theme": "stone",
 	"xp": 150,
 	"layout": [
 		"..######..",
@@ -9,10 +10,34 @@
 		".########.",
 		"..######.."
 	],
-	"player_start": [2, 4],
+	"player_start": [
+		2,
+		4
+	],
 	"enemies": [
-		{ "type": "knight", "pos": [7, 1] },
-		{ "type": "pawn", "pos": [5, 0] },
-		{ "type": "pawn", "pos": [8, 3] }
+		{
+			"type": "knight",
+			"pos": [
+				7,
+				1
+			],
+			"level": 1
+		},
+		{
+			"type": "pawn",
+			"pos": [
+				5,
+				0
+			],
+			"level": 2
+		},
+		{
+			"type": "pawn",
+			"pos": [
+				8,
+				3
+			],
+			"level": 2
+		}
 	]
 }

@@ -1,0 +1,59 @@
+{
+	"name": "The Gauntlet",
+	"theme": "slate",
+	"xp": 300,
+	"layout": [
+		"###....###",
+		"##########",
+		"...####...",
+		"...####...",
+		"##########",
+		"###....###"
+	],
+	"player_start": [
+		1,
+		5
+	],
+	"enemies": [
+		{
+			"type": "rook",
+			"pos": [
+				8,
+				0
+			],
+			"level": 2
+		},
+		{
+			"type": "bishop",
+			"pos": [
+				5,
+				2
+			],
+			"level": 3
+		},
+		{
+			"type": "knight",
+			"pos": [
+				8,
+				4
+			],
+			"level": 3
+		},
+		{
+			"type": "pawn",
+			"pos": [
+				4,
+				3
+			],
+			"level": 5
+		},
+		{
+			"type": "pawn",
+			"pos": [
+				1,
+				1
+			],
+			"level": 5
+		}
+	]
+}
