@@ -179,6 +179,13 @@ def build():
                              (load("glass_001", -7), 0.3, 0.8)), 0.4, 1.0)
     s["locked"] = mix((load("metalClick", 3), 0, 1), (load("metalLatch", 4), 0.12, 0.7))
 
+    # The sealed secret tower: a heavy, deep latch with a low boom and an eerie shimmer
+    t = np.arange(int(SR * 1.2)) / SR
+    boom2 = (np.sin(2 * np.pi * (60 - 22 * t) * t) * np.exp(-t * 4)).astype(np.float32)
+    shimmer = mix((load("glass_004", 9), 0, 0.5), (load("glass_002", 14), 0.08, 0.4))
+    s["locked_secret"] = reverb(mix((load("metalLatch", 9), 0, 1), (boom2, 0, 0.9),
+                                    (lowpass(shimmer, 2500), 0.12, 0.8)), 0.55, 2.0)
+
     # Checkmate: da-da-da-DAAA fanfare with confetti pops
     fanfare = melody([("C4", .33), ("C4", .33), ("C4", .33), ("G4", 1), ("E4", .5), ("G4", .5), ("C5", 2)], "brass", 150)
     low = melody([("C3", 1), ("-", 1), ("C3", .5), ("G3", .5), ("C3", 2)], "brass", 150, 0.5)
@@ -203,7 +210,7 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     PACK = index_packs(sys.argv[1])
     os.makedirs(sys.argv[2], exist_ok=True)
-    quieter = {"enemy_hit": -7, "enemy_move": -3, "move": -3, "select": -4, "locked": -3,
+    quieter = {"locked_secret": -2, "enemy_hit": -7, "enemy_move": -3, "move": -3, "select": -4, "locked": -3,
                "unlock": -2, "player_defeated": -2}
     for name, samples in build().items():
         save(os.path.join(sys.argv[2], name + ".ogg"), samples, quieter.get(name, -1))

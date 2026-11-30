@@ -44,6 +44,9 @@ const CREDITS_SPEED = 45.0            # pixels per second the credits scroll
 const PANEL_WIDTH = 300           # character panel on the right side of the screen
 const PANEL_MARGIN = 20
 const ENEMY_TURN_DELAY = 0.35  # seconds before enemies act
+const ENEMY_MOVE_TIME = 0.28   # seconds for enemies to slide to their new squares
+const LUNGE_TIME = 0.3         # seconds for an enemy's attack lunge (out and back)
+const ENEMY_PHASE_GAP = 0.15   # short beat between moving and each attack
 const MAX_MESSAGES = 5
 const MAX_ENEMIES = 5
 const SAVE_PATH = "user://save.json"
@@ -201,6 +204,10 @@ var ui_time = 0.0              # always counts up; drives pulsing glows in the l
 var deaths: Array = []         # death animations in progress
 var show_danger = true
 var show_help = false
+var win_pending = false        # the last enemy just fell; victory screen is coming
+var show_moves = false         # the Moves & Attacks card is open
+var moves_tab = "you"          # "you" or "enemies"
+var promo_from = ""            # rank before a promotion, until its card has been shown
 var has_save = false
 var fight_started = false      # player has acted in this level (leaving now = defeat)
 var pending_confirm = ""       # "restart" or "menu" while waiting for a second key press
@@ -474,15 +481,42 @@ func add_button_row(font: Font, y: float, entries: Array, width: float = 190.0):
 		x += width + gap
 
 
+func open_moves():
+	play_sfx("select")
+	show_moves = true
+	moves_tab = "you"
+	queue_redraw()
+
+
+func close_moves():
+	play_sfx("select")
+	show_moves = false
+	promo_from = ""
+	queue_redraw()
+
+
 func do_action(action: String):
+	if action == "moves":
+		if state == "lobby" or state == "player_turn":
+			open_moves()
+		return
+	if action.begins_with("moves_tab:"):
+		moves_tab = action.substr(10)
+		play_sfx("select")
+		queue_redraw()
+		return
 	if action.begins_with("locked:"):
-		play_sfx("locked")
+		play_sfx("locked_secret" if action == "locked:%d" % SECRET_LEVEL else "locked")
 		queue_redraw()
 		return
 	if action != "dismiss_notice":
 		play_sfx("select")
 	if action.begins_with("select:"):
-		lobby_selected = int(action.substr(7))
+		var index = int(action.substr(7))
+		if index == lobby_selected:
+			do_action("play")  # second click on the same level starts it
+			return
+		lobby_selected = index
 	else:
 		match action:
 			"continue":
@@ -736,6 +770,9 @@ func draw_lobby(font: Font):
 		add_button(font, Rect2(Vector2(bx, by), Vector2(bw, 48)), "Play", "play", true, 22)
 	add_button(font, Rect2(Vector2(bx + bw + 16, by), Vector2(bw, 48)), "How to Play", "help")
 	add_button(font, Rect2(Vector2(bx + (bw + 16) * 2, by), Vector2(bw, 48)), "Title Screen", "title")
+	draw_string(font, Vector2(info_rect.position.x, by + 74),
+		"Enter = play   Arrows or 1-0 = pick a level   V = moves   M = sound on/off   H = help   Esc = title",
+		HORIZONTAL_ALIGNMENT_CENTER, info_rect.size.x, 13, Color(1, 1, 1, 0.6))
 
 	draw_character_panel(font)
 
@@ -1118,6 +1155,7 @@ func gain_xp(amount: int) -> Array:
 		lines.append("LEVEL UP! Now level %d" % char_level)
 	if player_rank() != old_rank:
 		lines.append("PROMOTED TO %s!" % player_rank().to_upper())
+		promo_from = old_rank  # the pattern card shows what changed
 	return lines
 
 
@@ -1167,17 +1205,15 @@ func play_win_sounds():
 	if secret_victory:
 		play_sfx_later("secret_song", 0.4)  # the song is the reward; no extra chimes over it
 		return
-	var after = 1.1
+	# One fanfare only: Checkmate beats everything, then promotion, then a plain victory
 	if checkmate:
 		play_sfx_later("checkmate", 0.35)
-		after = 3.9
+	elif promoted:
+		play_sfx_later("promotion", 0.35)
 	else:
 		play_sfx_later("victory", 0.35)
-	if leveled:
-		play_sfx_later("level_up", after)
-		after += 2.2
-	if promoted:
-		play_sfx_later("promotion", after)
+		if leveled:
+			play_sfx_later("level_up", 1.1)
 
 
 func debug_level_up():
@@ -1272,21 +1308,29 @@ func move_targets(from: Vector2i, type: String) -> Array:
 
 # Single-target attacks: Pawn hits any adjacent square, Knight adds the L-jump
 func player_single_offsets() -> Array:
+	return single_offsets_for(player_rank())
+
+
+func single_offsets_for(rank: String) -> Array:
 	var offsets = []
 	offsets.append_array(ORTHOGONAL)
 	offsets.append_array(DIAGONAL)
-	if rank_at_least("knight"):
+	if RANKS.find(rank) >= RANKS.find("knight"):
 		offsets.append_array(KNIGHT_OFFSETS)
 	return offsets
 
 
 # Ranged line attacks: each entry is [directions, max targets]
 func player_line_attacks() -> Array:
-	match player_rank():
+	return line_attacks_for(player_rank())
+
+
+func line_attacks_for(rank: String) -> Array:
+	match rank:
 		"bishop":
 			return [[DIAGONAL, 2]]
 		"rook":
-			return [[DIAGONAL, 2], [ORTHOGONAL, 3]]
+			return [[DIAGONAL, 2], [ORTHOGONAL, 2]]
 		"queen":
 			return [[DIAGONAL, 99], [ORTHOGONAL, 99]]
 	return []
@@ -1344,6 +1388,8 @@ func player_attack(cell: Vector2i):
 		if crit:
 			enemy["shake"] = SHAKE_TIME
 			add_popup(enemy["pos"], "-%d!" % damage, GOLD)
+			if n == 0:
+				add_popup(enemy["pos"], "CRITICAL HIT!", GOLD)
 		else:
 			add_popup(enemy["pos"], "-%d" % damage, Color.WHITE)
 		var text = "You hit %s for %d" % [enemy["name"], damage]
@@ -1369,6 +1415,18 @@ func player_attack(cell: Vector2i):
 		start_death(enemy, crit)
 		enemies.remove_at(index)
 	if enemies.is_empty():
+		win_after_pause()
+
+
+# Let the last enemy's death animation finish before the victory screen appears
+func win_after_pause():
+	win_pending = true
+	var wait = 0.6
+	for death in deaths:
+		wait = maxf(wait, DEATH_TIME[death["kind"]] - death["age"] + 0.15)
+	await get_tree().create_timer(minf(wait, 1.3)).timeout
+	win_pending = false
+	if state == "player_turn":
 		win_level()
 
 
@@ -1530,42 +1588,58 @@ func find_next_step(start: Vector2i, type: String, goals: Array) -> Vector2i:
 # Each enemy: 1) face the player, 2) move toward a square it can attack from,
 # 3) attack if possible.
 func run_enemy_turn():
-	var any_moved = false
-	var any_hit = false
+	# Phase 1: every enemy that needs to moves (they slide together)
+	var moved = false
 	for enemy in enemies:
-		# 1) Facing: enemies always turn toward the player (nothing to track).
-
-		# 2) Move (only if it can't already attack)
-		if not can_attack_from(enemy["pos"], enemy["type"]):
-			var step = find_next_step(enemy["pos"], enemy["type"], attack_positions(enemy["type"]))
-			if step == enemy["pos"]:
-				step = find_next_step(enemy["pos"], enemy["type"], squares_near_player())
-			if step != enemy["pos"] and can_move_to(step):
-				enemy["pos"] = step
-				if not any_moved:
-					play_sfx("enemy_move")  # one sound even if several move together
-				any_moved = true
-
-		# 3) Attack (single target, no critical hits)
 		if can_attack_from(enemy["pos"], enemy["type"]):
-			var damage = calc_damage(enemy["strength"], defense())
-			player_hp -= damage
-			if not any_hit:
-				play_sfx_later("enemy_hit", 0.1 if any_moved else 0.0)
-			any_hit = true
-			add_popup(player_pos, "-%d" % damage, ENEMY_HP_COLOR)
-			log_message("%s hits you for %d" % [enemy["name"], damage])
-			if player_hp <= 0:
-				player_hp = 0
-				state = "lost"
-				fight_started = false
-				play_sfx_later("player_defeated", 0.35)
-				if not in_secret():
-					defeats += 1
-					save_progress()
-				return
+			continue  # already in range: stays put
+		var step = find_next_step(enemy["pos"], enemy["type"], attack_positions(enemy["type"]))
+		if step == enemy["pos"]:
+			step = find_next_step(enemy["pos"], enemy["type"], squares_near_player())
+		if step != enemy["pos"] and can_move_to(step):
+			enemy["slide_from"] = cell_center(enemy["pos"])
+			enemy["slide_t"] = 0.0
+			enemy["pos"] = step
+			moved = true
+	if moved:
+		play_sfx("enemy_move")
+		await get_tree().create_timer(ENEMY_MOVE_TIME + ENEMY_PHASE_GAP).timeout
+
+	# Phase 2: enemies in range attack one at a time (single target, no critical hits)
+	for enemy in enemies.duplicate():
+		if not can_attack_from(enemy["pos"], enemy["type"]):
+			continue
+		enemy["lunge"] = LUNGE_TIME
+		await get_tree().create_timer(LUNGE_TIME * 0.5).timeout  # the moment it connects
+		var damage = calc_damage(enemy["strength"], defense())
+		player_hp -= damage
+		play_sfx("enemy_hit")
+		add_popup(player_pos, "-%d" % damage, ENEMY_HP_COLOR)
+		log_message("%s hits you for %d" % [enemy["name"], damage])
+		if player_hp <= 0:
+			player_hp = 0
+			state = "lost"
+			fight_started = false
+			play_sfx_later("player_defeated", 0.35)
+			if not in_secret():
+				defeats += 1
+				save_progress()
+			return
+		await get_tree().create_timer(LUNGE_TIME * 0.5 + ENEMY_PHASE_GAP).timeout
 
 	run_summons()
+
+
+# Where to draw an enemy right now: sliding to a new square, lunging at the player, or shaking
+func enemy_draw_center(enemy: Dictionary) -> Vector2:
+	var center = cell_center(enemy["pos"])
+	if enemy.get("slide_t", 1.0) < 1.0:
+		var t = enemy["slide_t"]
+		center = enemy["slide_from"].lerp(center, t * t * (3.0 - 2.0 * t))  # smooth start and stop
+	if enemy.get("lunge", 0.0) > 0.0:
+		var k = sin(PI * (1.0 - enemy["lunge"] / LUNGE_TIME))  # out and back
+		center += (cell_center(player_pos) - center).normalized() * 16.0 * k
+	return center + shake_offset(enemy)
 
 
 # Bosses with "summon_every" call in a Pawn next to them every few turns
@@ -1599,7 +1673,7 @@ func end_player_turn():
 	state = "enemy_turn"
 	queue_redraw()
 	await get_tree().create_timer(ENEMY_TURN_DELAY).timeout
-	run_enemy_turn()
+	await run_enemy_turn()
 	if state == "lost":
 		queue_redraw()
 		return
@@ -1648,6 +1722,13 @@ func _process(delta):
 		if enemy.get("shake", 0.0) > 0.0:
 			enemy["shake"] = maxf(0.0, enemy["shake"] - delta)
 			animating = true
+	for enemy in enemies:
+		if enemy.get("slide_t", 1.0) < 1.0:
+			enemy["slide_t"] = minf(1.0, enemy["slide_t"] + delta / ENEMY_MOVE_TIME)
+			animating = true
+		if enemy.get("lunge", 0.0) > 0.0:
+			enemy["lunge"] = maxf(0.0, enemy["lunge"] - delta)
+			animating = true
 
 	if checkmate and state == "won" and not confetti.is_empty():
 		update_confetti(delta)
@@ -1666,6 +1747,11 @@ func _process(delta):
 		animating = true
 
 	ui_time += delta
+	if promo_from != "" and (state == "lobby" or state == "player_turn") and not show_help:
+		show_moves = true
+		moves_tab = "you"
+	if show_moves:
+		animating = true
 	if state == "lobby" or (state == "player_turn" and (is_flawless() or has_flawless_badge())):
 		animating = true  # keeps the pulsing glows moving
 
@@ -2144,7 +2230,12 @@ func draw_title_screen(font: Font):
 
 	draw_promotion_arch(top_left)
 
-	draw_text(font, top_left + Vector2(0, 290), "PAWN'S PROMOTION", 64, GOLD,
+	# Title sized to fit between the two banners without touching them
+	var title_size = 64
+	while title_size > 40 and font.get_string_size("PAWN'S PROMOTION", HORIZONTAL_ALIGNMENT_LEFT, -1,
+			title_size).x > 560:
+		title_size -= 2
+	draw_text(font, top_left + Vector2(0, 290), "PAWN'S PROMOTION", title_size, GOLD,
 		HORIZONTAL_ALIGNMENT_CENTER, screen.x)
 	draw_text(font, top_left + Vector2(0, 330), "A chess tactics RPG", 22, Color(1, 1, 1, 0.9),
 		HORIZONTAL_ALIGNMENT_CENTER, screen.x)
@@ -2348,7 +2439,7 @@ func stat_max(stat: String) -> float:
 			return BASE_STRENGTH + (MAX_LEVEL - 1) * STRENGTH_PER_LEVEL
 		"DEF":
 			return BASE_DEFENSE + floori((MAX_LEVEL - 1) / 2.0)
-		"LUCK":
+		"CRIT":
 			return BASE_LUCK + (MAX_LEVEL - 1) * LUCK_PER_LEVEL
 		"REGEN":
 			return RANK_REGEN["queen"]
@@ -2393,7 +2484,7 @@ func draw_panel_bar(font: Font, pos: Vector2, width: float, label: String, ratio
 	var value_w = 70.0
 	var bar = Rect2(pos + Vector2(label_w, -13), Vector2(width - label_w - value_w, 16))
 	draw_string(font, pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1, 1, 1, 0.85))
-	var bar_colors = {"HP": "Green", "XP": "Blue", "STR": "Red", "DEF": "Blue", "LUCK": "Yellow", "REGEN": "Green"}
+	var bar_colors = {"HP": "Green", "XP": "Blue", "STR": "Red", "DEF": "Blue", "CRIT": "Yellow", "REGEN": "Green"}
 	if not draw_kenney_bar(bar, ratio, bar_colors.get(label, "Green")):
 		draw_rect(bar, Color(0, 0, 0, 0.5))
 		draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(ratio, 0.0, 1.0), bar.size.y)), color)
@@ -2416,12 +2507,14 @@ func draw_character_panel(font: Font):
 	var picture = art(portrait_name())
 	if picture != null:
 		draw_texture_rect(picture, portrait, false)
-	else:  # fallback if the images are missing: the rank's piece drawn large
+	if picture == null:  # fallback if the images are missing: the rank's piece drawn large
 		draw_rect(portrait, Color(0, 0, 0, 0.45))
 		draw_rect(portrait, GOLD, false, 2.0)
 		draw_set_transform(portrait.get_center() + Vector2(0, -4), 0.0, Vector2(2.6, 2.6))
 		draw_piece(player_rank(), Vector2.ZERO, PLAYER_COLOR, player_outline())
 		draw_set_transform(Vector2.ZERO, 0.0)
+	if state == "lobby" or state == "player_turn":
+		add_button(font, Rect2(portrait.end - Vector2(84, 34), Vector2(76, 26)), "Moves", "moves", false, 14)
 
 	# Rank and level
 	y = portrait.end.y
@@ -2449,7 +2542,7 @@ func draw_character_panel(font: Font):
 	var stats = [
 		["STR", strength(), str(strength()), Color("#e67e22")],
 		["DEF", defense(), str(defense()), Color("#95a5a6")],
-		["LUCK", luck(), "%d%%" % luck(), Color("#f1c40f")],
+		["CRIT", luck(), "%d%%" % luck(), Color("#f1c40f")],  # chance of a critical hit
 		["REGEN", RANK_REGEN[player_rank()], "+%d" % RANK_REGEN[player_rank()], PLAYER_HP_COLOR],
 	]
 	for stat in stats:
@@ -2521,8 +2614,9 @@ func draw_glowing_label(font: Font, pos: Vector2, width: float, text: String, si
 	draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_CENTER, width, size, GOLD.lightened(0.25 * pulse))
 
 
-func draw_hp_bar(cell: Vector2i, hp: int, max_value: int, color: Color):
+func draw_hp_bar(cell: Vector2i, hp: int, max_value: int, color: Color, offset: Vector2 = Vector2.ZERO):
 	var r = cell_rect(cell)
+	r.position += offset
 	var width = r.size.x - 12
 	var back = Rect2(r.position + Vector2(6, TILE_SIZE - 6), Vector2(width, 4))
 	draw_rect(back, Color(0, 0, 0, 0.6))
@@ -2544,11 +2638,11 @@ const HELP_LINES = [
 	["", ""],
 	["Win levels to earn XP (replayed levels give 50%). Level up to get stronger.", ""],
 	["Promotions: Knight at Lv 4, Bishop at Lv 8, Rook at Lv 12, Queen at Lv 15.", "gold"],
-	["Each rank adds new attacks. Bishops, Rooks, and Queens hit whole lines of enemies.", ""],
-	["", ""],
+	["Each rank adds new attacks. Bishops and Rooks hit up to 2 enemies in a line; Queens hit them all.", ""],
+	["CRIT is your chance of a critical hit, which deals 1.5x damage. It grows as you level up.", ""],
 	["Do you have what it takes to beat the King?", "gold"],
 	["", ""],
-	["Space = end turn   R = restart   T = outlines   M = sound on/off   H = help   Esc = lobby", "dim"],
+	["Space = end turn   R = restart   T = outlines   V = moves   M = sound on/off   H = help   Esc = lobby", "dim"],
 	["Press any key or click to close", "dim"],
 ]
 
@@ -2593,6 +2687,9 @@ func _draw():
 		if show_help:
 			buttons.clear()
 			draw_help(font)
+		elif show_moves:
+			buttons.clear()
+			draw_moves(font)
 		return
 
 	if state == "credits":
@@ -2657,11 +2754,12 @@ func _draw():
 
 	# Enemies
 	for enemy in enemies:
-		var center = cell_center(enemy["pos"]) + shake_offset(enemy)
+		var center = enemy_draw_center(enemy)
 		draw_piece(enemy["type"], center, enemy.get("color", ENEMY_COLOR), enemy.get("outline", OUTLINE_COLOR))
 		var label_color = enemy.get("outline", Color.WHITE) if enemy.has("color") else Color.WHITE
 		draw_level_label(font, center, enemy["level"], label_color, OUTLINE_COLOR)
-		draw_hp_bar(enemy["pos"], enemy["hp"], enemy["max_hp"], ENEMY_HP_COLOR)
+		draw_hp_bar(enemy["pos"], enemy["hp"], enemy["max_hp"], ENEMY_HP_COLOR,
+			center - cell_center(enemy["pos"]))  # the bar travels with the piece
 
 	# Death animations
 	for death in deaths:
@@ -2677,7 +2775,7 @@ func _draw():
 	]
 	if state == "enemy_turn":
 		line2 = "Turn %d    Enemy turn..." % turn_number
-	var help = "Space / right-click = end turn    R = restart    T = outlines    H = how to play    Esc = lobby"
+	var help = "Space / right-click = end turn    R = restart    T = outlines    V = moves    H = help    Esc = lobby"
 	draw_text(font, Vector2(0, -80), line1, 22, Color.WHITE)
 	draw_text(font, Vector2(0, -50), line2, 17, Color.WHITE)
 	draw_text(font, Vector2(0, -22), help, 13, Color(1, 1, 1, 0.8))
@@ -2710,10 +2808,17 @@ func _draw():
 		var popup_pos = Vector2(p["cell"].x * TILE_SIZE, p["cell"].y * TILE_SIZE + 24 - p["offset"] - t * 30)
 		var popup_color: Color = p["color"]
 		popup_color.a = 1.0 - t
+		var box_w = TILE_SIZE
+		var size = 22
+		if p["text"].length() > 6:  # words like CRITICAL HIT!: smaller, centered over the square
+			box_w = 220
+			size = 17
+			popup_pos.x -= (box_w - TILE_SIZE) / 2.0
+			popup_pos.y -= 6
 		draw_string_outline(font, popup_pos, p["text"], HORIZONTAL_ALIGNMENT_CENTER,
-			TILE_SIZE, 22, 5, Color(0, 0, 0, popup_color.a))
+			box_w, size, 5, Color(0, 0, 0, popup_color.a))
 		draw_string(font, popup_pos, p["text"], HORIZONTAL_ALIGNMENT_CENTER,
-			TILE_SIZE, 22, popup_color)
+			box_w, size, popup_color)
 
 	# Victory / defeat overlay
 	if state == "won" or state == "lost":
@@ -2788,6 +2893,314 @@ func _draw():
 
 	if show_help:
 		draw_help(font)
+	elif show_moves:
+		buttons.clear()
+		draw_moves(font)
+
+
+# =====================================================================
+#  Moves & Attacks card: V key or the Moves button; opens by itself after a promotion
+# =====================================================================
+
+const MINI_RADIUS = 3            # the mini board shows 3 squares in every direction
+const MOVE_GREEN = Color("#2ecc71")
+const ATTACK_RED = Color(0.85, 0.2, 0.15)
+
+
+# e.g. "Move: 1 square straight" or "Move: up to 2 straight, or 1 diagonal"
+func move_text(type: String) -> String:
+	var rules = move_rules(type)
+	if rules.size() == 1 and rules[0][1] == 1:
+		return "Move: 1 square straight"
+	var parts = []
+	for rule in rules:
+		var way = "straight" if rule[0] == ORTHOGONAL else "diagonal"
+		parts.append(("up to %d %s" if rule[1] > 1 else "%d %s") % [rule[1], way])
+	return "Move: " + ", or ".join(parts)
+
+
+# One line per thing the player's attack can do at this rank
+func player_attack_texts(rank: String) -> Array:
+	var texts = ["Attack any touching square (one enemy)"]
+	if RANKS.find(rank) >= RANKS.find("knight"):
+		texts.append("Attack any square in the Knight's L shape: 2 straight, or the L's corner (one enemy)")
+	for rule in line_attacks_for(rank):
+		var way = "straight line" if rule[0] == ORTHOGONAL else "diagonal line"
+		var reach = "every enemy in that line" if rule[1] >= 99 else "up to %d enemies in a row" % rule[1]
+		texts.append("Attack along any %s, any distance: hits %s" % [way, reach])
+	if RANK_REGEN[rank] > 0:
+		texts.append("Regen: +%d HP at the start of each turn" % RANK_REGEN[rank])
+	return texts
+
+
+func enemy_attack_texts(key: String) -> Array:
+	var piece = ENEMY_TYPES[key].get("piece", key)
+	var texts = []
+	match piece:
+		"pawn": texts.append("Attacks diagonal touching squares")
+		"knight": texts.append("Attacks anywhere in its L shape")
+		"bishop": texts.append("Attacks the first piece on a diagonal, any range")
+		"rook": texts.append("Attacks the first piece in a straight line, any range")
+		"queen": texts.append("Attacks the first piece on any line, any range")
+		"king": texts.append("Attacks all 8 touching squares")
+	if ENEMY_TYPES[key].has("summon_every"):
+		texts.append("Summons a Pawn every %d turns" % ENEMY_TYPES[key]["summon_every"])
+	return texts
+
+
+# Enemy squares for the mini board: [single-square offsets, line directions]
+func enemy_attack_shape(piece: String) -> Array:
+	match piece:
+		"pawn": return [DIAGONAL, []]
+		"knight": return [KNIGHT_OFFSETS, []]
+		"bishop": return [[], DIAGONAL]
+		"rook": return [[], ORTHOGONAL]
+		"queen": return [[], DIAGONAL + ORTHOGONAL]
+		"king": return [DIAGONAL + ORTHOGONAL, []]
+	return [[], []]
+
+
+# Enemy types to explain: the ones on this board (or in the level picked in the lobby)
+func enemy_keys_to_show() -> Array:
+	var keys = []
+	if state == "lobby":
+		for e in level_infos.get(lobby_selected, {}).get("enemies", []):
+			if not keys.has(e["type"]):
+				keys.append(e["type"])
+	else:
+		for e in enemies:
+			for key in ENEMY_TYPES:
+				if ENEMY_TYPES[key]["name"] == e["name"] and not keys.has(key):
+					keys.append(key)
+	for key in keys.duplicate():
+		if ENEMY_TYPES[key].has("summon_every") and not keys.has("pawn"):
+			keys.append("pawn")  # the King's summoned Pawns
+	return keys
+
+
+# A small board with the piece in the middle: green outlines = moves, red = attacks.
+# lines: [direction, label] pairs; the label ("x2", "all", "") is drawn at the line's end.
+func draw_mini_board(origin: Vector2, cs: float, piece: String, fill: Color, outline: Color,
+		moves: Array, singles: Array, lines: Array, new_cells: Array = []):
+	var n = MINI_RADIUS * 2 + 1
+	for gy in n:
+		for gx in n:
+			var r = Rect2(origin + Vector2(gx, gy) * cs, Vector2(cs, cs))
+			draw_rect(r, Color("#e6e4dc") if (gx + gy) % 2 == 0 else Color("#a19d92"))
+	var center = Vector2i(MINI_RADIUS, MINI_RADIUS)
+	var cell_rect_at = func(off: Vector2i) -> Rect2:
+		return Rect2(origin + Vector2(center + off) * cs, Vector2(cs, cs))
+	for off in singles:
+		if absi(off.x) <= MINI_RADIUS and absi(off.y) <= MINI_RADIUS:
+			draw_rect(cell_rect_at.call(off), Color(ATTACK_RED, 0.5))
+	for line in lines:
+		var dir: Vector2i = line[0]
+		for k in range(1, MINI_RADIUS + 1):
+			var pulse = 0.5 + 0.5 * sin(ui_time * 5.0 - k * 1.2)  # a streak running outward
+			draw_rect(cell_rect_at.call(dir * k), Color(ATTACK_RED, 0.3 + 0.35 * pulse))
+		var end_r: Rect2 = cell_rect_at.call(dir * MINI_RADIUS)
+		var tip = end_r.get_center() + Vector2(dir) * cs * 0.32
+		var side = Vector2(-dir.y, dir.x).normalized() * cs * 0.16
+		var back = tip - Vector2(dir).normalized() * cs * 0.24
+		draw_colored_polygon(PackedVector2Array([tip, back + side, back - side]), Color(0.45, 0.05, 0.05))
+		if line[1] != "":
+			var font = ThemeDB.fallback_font
+			draw_circle(end_r.get_center(), cs * 0.3, Color(0.15, 0.05, 0.05, 0.85))
+			draw_string(font, end_r.get_center() + Vector2(-cs * 0.4, cs * 0.14), line[1],
+				HORIZONTAL_ALIGNMENT_CENTER, cs * 0.8, int(cs * 0.36), Color.WHITE)
+	for off in moves:
+		draw_rect(cell_rect_at.call(off).grow(-3), MOVE_GREEN, false, 3.0)
+	# Squares gained with this promotion: a pulsing gold border
+	var glow = 0.55 + 0.45 * sin(ui_time * 4.0)
+	for off in new_cells:
+		if absi(off.x) <= MINI_RADIUS and absi(off.y) <= MINI_RADIUS:
+			draw_rect(cell_rect_at.call(off).grow(-1), Color(GOLD, glow), false, 3.0)
+	var piece_scale = cs / 64.0 * 0.95
+	if not moves.is_empty():  # a faded copy hops between the squares it can move to
+		var hop: Vector2i = moves[int(ui_time / 0.8) % moves.size()]
+		draw_set_transform(cell_rect_at.call(hop).get_center(), 0.0, Vector2(piece_scale, piece_scale))
+		draw_piece(piece, Vector2.ZERO, Color(fill, 0.4), Color(outline, 0.4))
+	draw_set_transform(cell_rect_at.call(Vector2i.ZERO).get_center(), 0.0, Vector2(piece_scale, piece_scale))
+	draw_piece(piece, Vector2.ZERO, fill, outline)
+	draw_set_transform(Vector2.ZERO, 0.0)
+
+
+# Every offset a piece of this type could move to on an empty board
+func move_offsets(type: String) -> Array:
+	var offsets = []
+	for rule in move_rules(type):
+		for dir in rule[0]:
+			for step in range(1, rule[1] + 1):
+				offsets.append(dir * step)
+	return offsets
+
+
+func draw_moves(font: Font):
+	var screen = get_viewport_rect().size
+	var top_left = -position
+	draw_rect(Rect2(top_left, screen), Color(0, 0, 0, 0.75))
+	var panel = Rect2(top_left + Vector2(screen.x / 2 - 480, 24), Vector2(960, 600))
+	draw_panel(panel, "panel_brown", 16.0, Color("#262626"))
+	var promoted = promo_from != ""
+	var title = "PROMOTED TO %s!" % player_rank().to_upper() if promoted else "MOVES & ATTACKS"
+	draw_text(font, panel.position + Vector2(0, 56), title, 32, GOLD, HORIZONTAL_ALIGNMENT_CENTER, panel.size.x)
+	if promoted:
+		draw_text(font, panel.position + Vector2(0, 88), "Here's what your new rank can do",
+			17, Color(1, 1, 1, 0.8), HORIZONTAL_ALIGNMENT_CENTER, panel.size.x)
+	else:
+		var cx = panel.position.x + panel.size.x / 2
+		add_button(font, Rect2(Vector2(cx - 150, panel.position.y + 72), Vector2(140, 34)), "You",
+			"moves_tab:you", moves_tab == "you", 16)
+		add_button(font, Rect2(Vector2(cx + 10, panel.position.y + 72), Vector2(140, 34)), "Enemies",
+			"moves_tab:enemies", moves_tab == "enemies", 16)
+
+	var body = Rect2(panel.position + Vector2(40, 124), panel.size - Vector2(80, 170))
+	if moves_tab == "you" or promoted:
+		draw_player_card(font, body)
+	else:
+		draw_enemy_cards(font, body)
+
+	var hint = "Click anywhere or press any key to continue" if promoted else \
+		"Tab switches pages  -  click anywhere or press V to close"
+	draw_string(font, Vector2(panel.position.x, panel.end.y - 22), hint, HORIZONTAL_ALIGNMENT_CENTER,
+		panel.size.x, 14, Color(1, 1, 1, 0.55))
+
+
+func draw_player_card(font: Font, body: Rect2):
+	var rank = player_rank()
+	var cs = 40.0
+	var lines = []
+	for rule in line_attacks_for(rank):
+		for dir in rule[0]:
+			lines.append([dir, "all" if rule[1] >= 99 else "x%d" % rule[1]])
+	var singles = single_offsets_for(rank)
+	var new_cells = []
+	if promo_from != "":  # everything this rank can reach that the last one couldn't
+		var old_cells = single_offsets_for(promo_from) + move_offsets(promo_from)
+		for rule in line_attacks_for(promo_from):
+			for dir in rule[0]:
+				for k in range(1, MINI_RADIUS + 1):
+					old_cells.append(dir * k)
+		var cells = singles + move_offsets(rank)
+		for rule in line_attacks_for(rank):
+			for dir in rule[0]:
+				for k in range(1, MINI_RADIUS + 1):
+					cells.append(dir * k)
+		for c in cells:
+			if not old_cells.has(c) and not new_cells.has(c):
+				new_cells.append(c)
+	draw_mini_board(body.position + Vector2(0, 20), cs, rank, PLAYER_COLOR, player_outline(),
+		move_offsets(rank), singles, lines, new_cells)
+
+	# Text beside the board; what improved since the last rank gets a gold NEW tag
+	var x = body.position.x + cs * (MINI_RADIUS * 2 + 1) + 40
+	var width = body.end.x - x
+	var y = body.position.y + 44
+	draw_text(font, Vector2(x, y), rank.to_upper(), 30, GOLD)
+	y += 22
+	var old_rank = promo_from if promo_from != "" else ""
+	var old_texts = []
+	var old_move = ""
+	if old_rank != "":
+		old_texts = player_attack_texts(old_rank)
+		old_move = move_text(old_rank)
+	var rows = [move_text(rank)]
+	rows.append_array(player_attack_texts(rank))
+	for i in rows.size():
+		var text: String = rows[i]
+		var is_new = old_rank != "" and (text != old_move if i == 0 else not old_texts.has(text))
+		y += 34
+		var tx = x + 56  # room for the NEW tag, so every row lines up
+		if is_new:
+			var tag = Rect2(Vector2(x, y - 17), Vector2(46, 22))
+			draw_rect(tag, GOLD)
+			draw_string(font, tag.position + Vector2(0, 16), "NEW", HORIZONTAL_ALIGNMENT_CENTER, 46, 14,
+				Color("#3a2a05"))
+		var text_w = width - (tx - x)
+		draw_multiline_string(font, Vector2(tx, y), text, HORIZONTAL_ALIGNMENT_LEFT, text_w, 17, 3,
+			GOLD.lightened(0.4) if is_new else Color.WHITE)
+		var wraps = ceili(font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x / text_w)
+		y += 22 * (wraps - 1)
+	# Legend under the mini board
+	draw_moves_legend(font, Vector2(body.position.x, body.position.y + 20 + cs * (MINI_RADIUS * 2 + 1) + 22),
+		cs * (MINI_RADIUS * 2 + 1), rank)
+
+
+func draw_moves_legend(font: Font, pos: Vector2, width: float, rank: String):
+	var x = pos.x
+	var y = pos.y
+	var sw = 16.0  # swatch size
+	var items = [["move", "Move"], ["attack", "Attack"]]
+	if promo_from != "":
+		items.append(["new", "New"])
+	for item in items:
+		var r = Rect2(Vector2(x, y - 12), Vector2(sw, sw))
+		match item[0]:
+			"move": draw_rect(r.grow(-1), MOVE_GREEN, false, 2.5)
+			"attack": draw_rect(r, Color(ATTACK_RED, 0.6))
+			"new": draw_rect(r.grow(-1), GOLD, false, 2.5)
+		draw_string(font, Vector2(x + sw + 6, y + 1), item[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color.WHITE)
+		x += sw + 12 + font.get_string_size(item[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 18
+	# One badge line per kind of line attack this rank has
+	var badges = []
+	for rule in line_attacks_for(rank):
+		var label = "all" if rule[1] >= 99 else "x%d" % rule[1]
+		if not badges.has(label):
+			badges.append(label)
+	for label in badges:
+		y += 30
+		var c = Vector2(pos.x + 11, y - 4)
+		draw_circle(c, 12, Color(0.15, 0.05, 0.05, 0.9))
+		draw_string(font, c + Vector2(-12, 5), label, HORIZONTAL_ALIGNMENT_CENTER, 24, 12, Color.WHITE)
+		var text = "Hits every enemy in the line" if label == "all" else \
+			"Hits up to %s enemies in a line" % label.substr(1)
+		draw_multiline_string(font, Vector2(pos.x + 30, y), text + "; the ones behind the first take half damage.",
+			HORIZONTAL_ALIGNMENT_LEFT, width - 30, 13, 2, Color(1, 1, 1, 0.8))
+		y += 10
+
+
+const ENEMY_CARD_ORDER = ["pawn", "knight", "bishop", "rook", "queen", "king"]
+
+
+func draw_enemy_cards(font: Font, body: Rect2):
+	var here = enemy_keys_to_show()  # types on this board (or in the selected level)
+	if here.has("dark_queen") and not here.has("queen"):
+		here.append("queen")  # she uses the Queen's card
+	var keys = ENEMY_CARD_ORDER
+	var card_size = Vector2((body.size.x - 40) / 3, (body.size.y - 16) / 2)
+	var cs = 17.0
+	for i in keys.size():
+		var key: String = keys[i]
+		var info = ENEMY_TYPES[key]
+		var piece = info.get("piece", key)
+		var card = Rect2(body.position + Vector2((i % 3) * (card_size.x + 20), (i / 3) * (card_size.y + 16)), card_size)
+		draw_rect(card, Color(0, 0, 0, 0.3))
+		if here.has(key):  # gold border: you'll face this one here
+			draw_rect(card, GOLD, false, 2.0)
+			draw_string(font, Vector2(card.position.x, card.end.y - 8),
+				"ON THIS BOARD" if state != "lobby" else "IN UPCOMING LEVEL",
+				HORIZONTAL_ALIGNMENT_CENTER, card.size.x, 12, GOLD)
+		var shape = enemy_attack_shape(piece)
+		var lines = []
+		for dir in shape[1]:
+			lines.append([dir, ""])
+		draw_mini_board(card.position + Vector2(10, 10), cs, piece, info.get("color", ENEMY_COLOR),
+			info.get("outline", OUTLINE_COLOR), move_offsets(piece), shape[0], lines)
+		var x = card.position.x + cs * (MINI_RADIUS * 2 + 1) + 18
+		var width = card.end.x - x - 8
+		var y = card.position.y + 28
+		draw_text(font, Vector2(x, y), info["name"].to_upper(), 18, Color("#ff8a7a"))
+		var rows = [move_text(piece)]
+		rows.append_array(enemy_attack_texts(key))
+		for text in rows:
+			y += 8
+			draw_multiline_string(font, Vector2(x, y + 13), text, HORIZONTAL_ALIGNMENT_LEFT, width, 13, 4, Color.WHITE)
+			y += 16 * ceili(font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x / width) + 2
+	var note = "Enemies hit one target at a time, and other enemies block their lines."
+	if secret_unlocked:
+		note += " The Dark Queen moves and attacks like a Queen."
+	draw_string(font, Vector2(body.position.x, body.end.y + 8), note,
+		HORIZONTAL_ALIGNMENT_CENTER, body.size.x, 14, Color(1, 1, 1, 0.65))
 
 
 # =====================================================================
@@ -2810,6 +3223,9 @@ func _unhandled_input(event):
 			queue_redraw()
 		return
 
+	if win_pending:
+		return  # no input during the short pause before the victory screen
+
 	# Any key or click closes the How to Play screen
 	if show_help:
 		var key_press = event is InputEventKey and event.pressed and not event.echo
@@ -2818,6 +3234,26 @@ func _unhandled_input(event):
 			show_help = false
 			play_sfx("select")
 			queue_redraw()
+		return
+
+	if show_moves:
+		var key_press = event is InputEventKey and event.pressed and not event.echo
+		var click = event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT
+		if key_press and event.keycode == KEY_M:
+			handle_key(KEY_M)
+		elif key_press and promo_from == "" and event.keycode in [KEY_TAB, KEY_LEFT, KEY_RIGHT]:
+			moves_tab = "enemies" if moves_tab == "you" else "you"
+			play_sfx("select")
+			queue_redraw()
+		elif key_press:
+			close_moves()
+		elif click:
+			var local = to_local(event.position)
+			for b in buttons:
+				if b["rect"].has_point(local):
+					do_action(b["action"])
+					return
+			close_moves()
 		return
 
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -2874,6 +3310,10 @@ func handle_key(key: Key) -> bool:
 				p.stop()
 		log_message("Sound and music off" if muted else "Sound and music on")
 		queue_redraw()
+		return true
+
+	if key == KEY_V and (state == "lobby" or state == "player_turn"):
+		open_moves()
 		return true
 
 	if key == KEY_H and state != "enemy_turn":
