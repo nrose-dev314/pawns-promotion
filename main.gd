@@ -2015,6 +2015,7 @@ func credits_lines() -> Array:
 		["", 30, dim],
 		["Art", 18, dim],
 		["Kenney (kenney.nl)", 26, Color.WHITE],
+		["Portrait chess pieces: Screaming Brain Studios (CC0)", 18, Color.WHITE],
 		["", 30, dim],
 		["Sound", 18, dim],
 		["Kenney (kenney.nl)", 26, Color.WHITE],
@@ -2285,6 +2286,13 @@ func draw_stage_background():
 
 
 # With the Gold Crown, the player's Queen is trimmed in gold
+# The Final Form portrait appears once the Gold Crown is won (as a Queen)
+func portrait_name() -> String:
+	if crown_earned and player_rank() == "queen":
+		return "portraits/portrait_final"
+	return "portraits/portrait_%02d" % clampi(char_level, 1, MAX_LEVEL)
+
+
 func player_outline() -> Color:
 	return GOLD if crown_earned and player_rank() == "queen" else OUTLINE_COLOR
 
@@ -2403,15 +2411,17 @@ func draw_character_panel(font: Font):
 	var inner = panel.size.x - 40
 	var y = panel.position.y
 
-	# Portrait (placeholder: the current rank's piece drawn large)
+	# Portrait: a new one every level (art/portraits/, built by tools/make_portraits.py)
 	var portrait = Rect2(Vector2(x, y + 20), Vector2(inner, 190))
-	draw_rect(portrait, Color(0, 0, 0, 0.45))
-	draw_rect(portrait, GOLD, false, 2.0)
-	draw_set_transform(portrait.get_center() + Vector2(0, -4), 0.0, Vector2(2.6, 2.6))
-	draw_piece(player_rank(), Vector2.ZERO, PLAYER_COLOR, player_outline())
-	draw_set_transform(Vector2.ZERO, 0.0)
-	draw_string(font, portrait.position + Vector2(0, portrait.size.y - 8), "placeholder art",
-		HORIZONTAL_ALIGNMENT_CENTER, portrait.size.x, 12, Color(1, 1, 1, 0.35))
+	var picture = art(portrait_name())
+	if picture != null:
+		draw_texture_rect(picture, portrait, false)
+	else:  # fallback if the images are missing: the rank's piece drawn large
+		draw_rect(portrait, Color(0, 0, 0, 0.45))
+		draw_rect(portrait, GOLD, false, 2.0)
+		draw_set_transform(portrait.get_center() + Vector2(0, -4), 0.0, Vector2(2.6, 2.6))
+		draw_piece(player_rank(), Vector2.ZERO, PLAYER_COLOR, player_outline())
+		draw_set_transform(Vector2.ZERO, 0.0)
 
 	# Rank and level
 	y = portrait.end.y
@@ -2457,16 +2467,23 @@ func draw_character_panel(font: Font):
 	var tag = ""
 	if has_flawless_badge():
 		tag = "FLAWLESS BADGE"
-	elif is_flawless() and not in_secret():
+	elif not in_secret():
 		tag = "FLAWLESS RUN"
 	if tag != "":
 		y += 36
-		draw_glowing_label(font, Vector2(x, y), inner, tag, 20, 1.3)
-		if tag == "FLAWLESS RUN":
-			# A small gold key hints that the run unlocks something
-			var text_w = font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
-			var key_pos = Vector2(x + inner / 2 - text_w / 2 - 22, y - 7)
+		var text_w = font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
+		var key_pos = Vector2(x + inner / 2 - text_w / 2 - 22, y - 7)
+		if tag == "FLAWLESS BADGE":
+			draw_glowing_label(font, Vector2(x, y), inner, tag, 20, 1.3)
+		elif is_flawless():
+			# Still flawless: glowing label and a gold key hint that the run unlocks something
+			draw_glowing_label(font, Vector2(x, y), inner, tag, 20, 1.3)
 			draw_key(key_pos, 1.0, GOLD.lightened(0.15 * (0.5 + 0.5 * sin(ui_time * 2.4 + 1.3))))
+		else:
+			# Run broken by a defeat: same label and key, dull and gray (no glow)
+			draw_string(font, Vector2(x, y), tag, HORIZONTAL_ALIGNMENT_CENTER, inner, 20,
+				Color(0.6, 0.6, 0.6, 0.45))
+			draw_key(key_pos, 1.0, Color(0.6, 0.6, 0.6, 0.45))
 
 
 # A little key drawn in code: round bow, shaft and two teeth (about 30 x 14 at scale 1)

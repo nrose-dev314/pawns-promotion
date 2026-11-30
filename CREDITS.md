@@ -14,6 +14,14 @@
 
 Backgrounds were assembled from the Platformer Pack Medieval tiles.
 
+## Character portraits
+| Asset pack | Author | Link | License |
+|---|---|---|---|
+| 2D Chess Pack (3D-rendered pieces) | Screaming Brain Studios | https://screamingbrainstudios.itch.io/isometric-chess | CC0 |
+
+The portraits are composed in code by `tools/make_portraits.py` from those pieces, the Kenney chess icons
+and the game's own backgrounds.
+
 ## Sound (all CC0 / public domain)
 | Asset pack | Author | Link | License |
 |---|---|---|---|
