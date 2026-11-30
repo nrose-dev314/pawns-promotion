@@ -1,8 +1,8 @@
 """Builds every sound in res://audio/ from the Kenney CC0 audio packs.
 
 Some sounds are Kenney files used as-is, some are Kenney files layered together,
-and a few (rock crumble gravel, the checkmate fanfare, the credits song, the
-funeral bell) are generated from scratch with numpy.
+and a few (rock crumble gravel, the checkmate fanfare, the funeral bell, the
+block and fly-off sounds) are generated from scratch with numpy.
 
 Usage:
     python tools/make_sounds.py <folder with the unzipped Kenney audio packs> audio
@@ -169,6 +169,13 @@ def build():
                            (load("chop", 2), 0.32, 0.6), (load("chop", 4), 0.44, 0.4))
     s["death_fall"] = mix((load("creak3", -3), 0, 0.5), (load("bookPlace2"), 0.18, 1),
                           (load("bookPlace1", -5), 0.33, 0.35), (load("bookPlace3", -7), 0.43, 0.18))
+    # Blocked attack (special credits): a dull shield clang and a falling magical buzz
+    bt = np.arange(int(SR * 0.45)) / SR
+    freq = 330 * (0.5 ** (bt / 0.45))
+    buzz = np.sign(np.sin(2 * np.pi * np.cumsum(freq) / SR)) * np.exp(-bt * 6)
+    s["block"] = reverb(mix((lowpass(load("metalPot1", 3), 2500), 0, 0.9),
+                            (lowpass(buzz.astype(np.float32), 1600), 0.02, 0.35)), 0.35, 1.0)
+    s["death_fly"] = mix((whoosh(0.55, 500, 5500), 0, 1.0), (whoosh(0.35, 1200, 7000, 0.5), 0.12, 1.0))
     s["death_crumble"] = mix((load("chop", 5), 0, 1), (rubble(0.9), 0.05, 0.8))
     s["summon"] = reverb(mix((load("confirmation_002"), 0, 1), (load("glass_004"), 0.1, 0.6)), 0.5, 1.2)
     s["player_defeated"] = reverb(mix((funeral_bell(196.0), 0, 1), (funeral_bell(155.6), 0.9, 0.9),
@@ -192,16 +199,6 @@ def build():
     pops = mix(*[(load("glass_00%d" % (i % 3 + 1), -5), t, 0.6) for i, t in enumerate([1.6, 1.75, 1.9, 2.05, 2.3])])
     s["checkmate"] = reverb(mix((fanfare, 0, 1), (low, 0, 1), (pops, 0, 1)), 0.3, 1.2)
 
-    # Secret victory / credits song: an original tune in C major (harp, arpeggios, soft pad)
-    tune = [("E4", 1), ("G4", 1), ("C5", 1.5), ("B4", .5), ("A4", 1), ("G4", 1), ("E4", 2),
-            ("F4", 1), ("A4", 1), ("D5", 1.5), ("C5", .5), ("B4", 1), ("G4", 1), ("A4", 2),
-            ("E5", 1), ("D5", 1), ("C5", 1), ("A4", 1), ("G4", 1.5), ("A4", .5), ("B4", 1), ("D5", 1),
-            ("C5", 1), ("G4", 1), ("E4", 1), ("G4", 1), ("C5", 4)]
-    chords = [("C3", 4), ("A3", 4), ("F4", 4), ("G3", 4), ("E4", 4), ("A3", 4), ("G3", 4), ("C3", 4)]
-    arps = [(NOTES[n] * m, 1) for n, _ in chords for m in (1, 1.5, 2, 1.5)]
-    song = mix((melody(tune, "harp", 96), 0, 1), (melody(chords, "pad", 96, 0.6), 0, 0.8),
-               (melody(arps, "harp", 96, 0.35), 0, 1))
-    s["secret_song"] = reverb(song, 0.35, 1.6)
     return s
 
 

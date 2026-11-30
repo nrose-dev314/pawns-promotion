@@ -56,7 +56,12 @@ const POPUP_TIME = 0.9         # seconds a damage number stays on screen
 const SHAKE_TIME = 0.35        # seconds an enemy shakes after a critical hit
 const SHAKE_STRENGTH = 7.0     # pixels side to side (up/down is half this)
 const SLICE_CHANCE = 0.2       # normal kills: 20% slice in half, 80% fall over
-const DEATH_TIME = {"fall": 0.75, "slice": 0.85, "crumble": 1.0}
+const DEATH_TIME = {"fall": 0.75, "slice": 0.85, "crumble": 1.0, "fly": 0.95, "finale": 2.9,
+	"king_end": 3.6}
+const FINALE_FLIP = 0.75        # finale: backflip time
+const FINALE_SLASH = 0.95       # finale: when the slash cuts her in two
+const FINALE_CRUMBLE = 1.45     # finale: when both halves crumble
+const FLY_CHANCE = 0.3          # share of critical-hit kills that knock the piece off the board
 const CRUMBLE_DELAY = 0.18     # crit kills shake briefly before crumbling
 const GRAVITY = 700.0
 
@@ -199,6 +204,13 @@ var embers: Array = []         # rising gold embers on the secret victory screen
 var splats: Array = []         # gold paint splash behind the secret victory title
 var crown_earned = false       # Gold Crown reward for beating the Dark Queen
 var credits_scroll = 0.0
+var credits_special = false    # the Dark Queen version of the credits
+var credits_return_to_lobby = false  # opened from the lobby: go back there afterwards
+var credits_time = 0.0         # seconds since the credits started (drives the fights)
+var credits_hold_scroll = 0.0  # scroll amount where the credits stop
+var credits_end_time = 0.0     # seconds until the last line arrives
+var credits_scene_shown = -1   # which fight's blow has already landed
+var credit_deaths: Array = []
 var title_time = 0.0           # seconds since the title screen opened (for the arch animation)
 var ui_time = 0.0              # always counts up; drives pulsing glows in the lobby and panel
 var deaths: Array = []         # death animations in progress
@@ -259,7 +271,7 @@ func art(name: String) -> Texture2D:
 const SFX_VOICES = 10            # how many sounds can overlap at once
 const SFX_VOLUME_DB = {          # per-sound loudness tweaks
 	"select": -4.0, "move": -3.0, "enemy_move": -6.0, "enemy_hit": -4.0,
-	"secret_song": -2.0, "player_defeated": -2.0,
+	"player_defeated": -2.0,
 }
 var sfx_cache = {}
 var sfx_players: Array = []
@@ -309,9 +321,11 @@ const MUSIC_FALLBACKS = {
 	"music_battle_slate": ["music_battle_slate", "music_battle_stone"],
 	"music_boss_king": ["music_boss_king", "music_battle_stone"],
 	"music_boss_secret": ["music_boss_secret"],
+	"music_credits": ["music_credits", "music_boss_king"],  # drop in music_credits.ogg to replace
 }
 const MUSIC_LOOP_START = {"music_boss_secret": 39.72}  # skip the intro when it loops
 const MUSIC_DB = -8.0           # music sits under the sound effects
+const MUSIC_TRACK_DB = {"music_credits": 5.0}  # louder: it's the reward, not background
 const MUSIC_FADE = 0.8          # seconds to fade between tracks
 var music_player: AudioStreamPlayer
 var music_track = ""            # what is playing (or fading in) now
@@ -329,7 +343,12 @@ func wanted_music() -> String:
 				"final": return "music_boss_king"
 				"secret": return "music_boss_secret"
 				_: return "music_battle_stone"
-	return ""  # win/lose screens and credits: let the jingles and the song be heard
+		"credits":
+			return "music_credits"
+		"won":
+			if secret_victory:
+				return "music_credits"  # starts on the victory screen and carries on into the credits
+	return ""  # other win/lose screens: let the jingles be heard
 
 
 func music_stream(track: String) -> AudioStream:
@@ -358,7 +377,7 @@ func update_music():
 		music_tween.tween_property(music_player, "volume_db", -40.0, MUSIC_FADE * 0.6)
 	music_tween.tween_callback(swap_music.bind(stream))
 	if stream != null:
-		music_tween.tween_property(music_player, "volume_db", MUSIC_DB, MUSIC_FADE)
+		music_tween.tween_property(music_player, "volume_db", MUSIC_DB + MUSIC_TRACK_DB.get(track, 0.0), MUSIC_FADE)
 
 
 func swap_music(stream: AudioStream):
@@ -559,7 +578,6 @@ const REGION_NAMES = {
 
 
 func go_to_lobby():
-	stop_sfx("secret_song")
 	state = "lobby"
 	position = Vector2.ZERO
 	player_hp = max_hp()
@@ -764,12 +782,15 @@ func draw_lobby(font: Font):
 	# Buttons
 	var by = info_rect.end.y + 12
 	var bx = info_rect.position.x
-	var bw = (info_rect.size.x - 32) / 3
+	var columns = 4 if crown_earned else 3  # Special Credits joins the row once the crown is won
+	var bw = (info_rect.size.x - 16 * (columns - 1)) / columns
 	var can_play = lobby_selected == SECRET_LEVEL or is_unlocked(lobby_selected)
 	if can_play:
 		add_button(font, Rect2(Vector2(bx, by), Vector2(bw, 48)), "Play", "play", true, 22)
 	add_button(font, Rect2(Vector2(bx + bw + 16, by), Vector2(bw, 48)), "How to Play", "help")
 	add_button(font, Rect2(Vector2(bx + (bw + 16) * 2, by), Vector2(bw, 48)), "Title Screen", "title")
+	if crown_earned:
+		add_button(font, Rect2(Vector2(bx + (bw + 16) * 3, by), Vector2(bw, 48)), "Special Credits", "credits")
 	draw_string(font, Vector2(info_rect.position.x, by + 74),
 		"Enter = play   Arrows or 1-0 = pick a level   V = moves   M = sound on/off   H = help   Esc = title",
 		HORIZONTAL_ALIGNMENT_CENTER, info_rect.size.x, 13, Color(1, 1, 1, 0.6))
@@ -780,12 +801,16 @@ func draw_lobby(font: Font):
 	if not lobby_notices.is_empty():
 		buttons.clear()
 		draw_rect(Rect2(Vector2.ZERO, screen), Color(0, 0, 0, 0.6))
-		var box = Rect2(Vector2(screen.x / 2 - 330, screen.y / 2 - 90), Vector2(660, 180))
+		# The message wraps onto as many lines as it needs, and the box grows to fit
+		var text_w = 612.0
+		var text_lines = ceili(font.get_string_size(lobby_notices[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x / (text_w - 40))
+		var box_h = 130.0 + 28.0 * text_lines
+		var box = Rect2(Vector2(screen.x / 2 - 330, screen.y / 2 - box_h / 2), Vector2(660, box_h))
 		draw_panel(box, "panel_beige", 16.0)
 		var notice_color = Color("#3a2610") if art("ui/panel_beige") != null else Color.WHITE
-		draw_string(font, box.position + Vector2(24, 70), lobby_notices[0],
-			HORIZONTAL_ALIGNMENT_CENTER, box.size.x - 48, 20, notice_color)
-		add_button(font, Rect2(box.position + Vector2(box.size.x / 2 - 80, 110), Vector2(160, 44)),
+		draw_multiline_string(font, box.position + Vector2(24, 56), lobby_notices[0],
+			HORIZONTAL_ALIGNMENT_CENTER, text_w, 20, -1, notice_color)
+		add_button(font, Rect2(Vector2(box.position.x + box.size.x / 2 - 80, box.end.y - 66), Vector2(160, 44)),
 			"OK", "dismiss_notice", true)
 
 
@@ -864,7 +889,6 @@ func new_game():
 
 func go_to_title():
 	title_time = 0.0
-	stop_sfx("secret_song")
 	has_save = FileAccess.file_exists(SAVE_PATH)
 	confirm_new_game = false
 	popups.clear()
@@ -1040,7 +1064,6 @@ func load_level(index: int):
 
 
 func reset_level():
-	stop_sfx("secret_song")
 	player_pos = player_start
 	player_hp = max_hp()  # HP refills every level
 	enemies.clear()
@@ -1179,7 +1202,9 @@ func win_level():
 		if not crown_earned:
 			crown_earned = true
 			reward_lines.append("REWARD: the Gold Crown! Your Queen now wears gold.")
+			reward_lines.append("SPECIAL CREDITS UNLOCKED")
 			lobby_notices.append("GOLD CROWN EARNED: your Queen now wears gold. Long may she reign!")
+			lobby_notices.append("SPECIAL CREDITS UNLOCKED: watch them anytime from the title screen.")
 		start_embers()
 		make_splats()
 	elif current_level == FINAL_LEVEL and defeats == 0 and not secret_unlocked:
@@ -1203,8 +1228,7 @@ func play_win_sounds():
 		leveled = leveled or line.begins_with("LEVEL UP")
 		promoted = promoted or line.begins_with("PROMOTED")
 	if secret_victory:
-		play_sfx_later("secret_song", 0.4)  # the song is the reward; no extra chimes over it
-		return
+		return  # the song (played as music) is the reward; no extra chimes over it
 	# One fanfare only: Checkmate beats everything, then promotion, then a plain victory
 	if checkmate:
 		play_sfx_later("checkmate", 0.35)
@@ -1739,7 +1763,10 @@ func _process(delta):
 		animating = true
 
 	if state == "credits":
-		credits_scroll += CREDITS_SPEED * delta
+		credits_scroll = minf(credits_scroll + CREDITS_SPEED * delta, credits_hold_scroll)
+		update_credit_fights(delta)
+		if credits_time > credits_end_time + CREDITS_END_PAUSE:
+			leave_credits()  # the credits play once
 		animating = true
 
 	if state == "title":
@@ -1886,7 +1913,10 @@ func shake_offset(enemy: Dictionary) -> Vector2:
 
 # =====================================================================
 #  Death animations
-#    crumble - killed by a critical hit: shakes, then breaks into falling chunks
+#    crumble - 70% of critical-hit kills: shakes, then breaks into falling chunks
+#    fly     - 30% of critical-hit kills: knocked off the board, spinning away from the attacker
+#    king_end - credits only: the King falls over, lies still, shakes, then crumbles
+#    finale  - credits only: the Dark Queen backflips, is sliced in two, and both halves crumble
 #    slice   - 20% of normal kills: cut diagonally, top half slides off
 #    fall    - 80% of normal kills: tips over and fades
 # =====================================================================
@@ -1894,7 +1924,12 @@ func shake_offset(enemy: Dictionary) -> Vector2:
 func start_death(enemy: Dictionary, crit: bool):
 	var death = enemy  # reuse the enemy's data (type, pos, shake)
 	death["age"] = 0.0
-	if crit:
+	if crit and randf() < FLY_CHANCE:
+		death["kind"] = "fly"
+		var away = Vector2(enemy["pos"] - player_pos)  # straight away from you, at any angle
+		death["fly_dir"] = away.normalized() if away != Vector2.ZERO else Vector2.RIGHT
+		play_sfx_later("death_fly", 0.04)
+	elif crit:
 		death["kind"] = "crumble"
 		death["chunks"] = make_chunks(enemy["type"])
 		play_sfx_later("death_crumble", CRUMBLE_DELAY + 0.05)
@@ -2013,10 +2048,10 @@ func draw_polys(polys: Array, fill: Color, edge: Color):
 			draw_polyline(closed, edge, 1.5)
 
 
-func draw_death(death: Dictionary):
+func draw_death(death: Dictionary, origin: Vector2 = Vector2.ZERO):
 	var age: float = death["age"]
 	var total: float = DEATH_TIME[death["kind"]]
-	var center = cell_center(death["pos"])
+	var center = origin + cell_center(death["pos"])
 	var type: String = death["type"]
 	var body: Color = death.get("color", ENEMY_COLOR)
 	var line: Color = death.get("outline", OUTLINE_COLOR)
@@ -2054,6 +2089,75 @@ func draw_death(death: Dictionary):
 				var slash_alpha = 1.0 - age / 0.25
 				draw_line(pivot - cut * 30, pivot + cut * 30, Color(1, 1, 1, slash_alpha), 3.0)
 
+		"fly":
+			# Launched away along the hit's direction, arcing up then down, spinning and shrinking
+			var dir: Vector2 = death["fly_dir"]
+			var pos = center + dir * 520.0 * age + Vector2(0, -260.0 * age + 600.0 * age * age)
+			var spin = (1.0 if dir.x >= 0 else -1.0) * 11.0 * age
+			var size = 1.0 - 0.35 * age
+			var alpha = clampf(1.0 - (age - 0.6) / (total - 0.6), 0.0, 1.0)
+			draw_set_transform(pos, spin, Vector2(size, size))
+			draw_piece(type, Vector2.ZERO, faded(body, alpha), faded(line, alpha))
+
+		"king_end":
+			# Topples slowly, lies still, starts to shake... then crumbles where he lies
+			var base = Vector2(0, 23 * TILE_SIZE / 64.0)
+			if age < 2.2:
+				var tip = clampf(age / 0.8, 0.0, 1.0)
+				var shake = Vector2.ZERO
+				if age > 1.4:
+					var s = (age - 1.4) / 0.8
+					shake = Vector2(sin(age * 70.0), cos(age * 55.0)) * 3.0 * s
+				draw_set_transform(center + base + shake, PI / 2 * tip * tip)
+				draw_piece(type, -base, body, line)
+			else:
+				var t = age - 2.2
+				var alpha = clampf(1.0 - t / (total - 2.2), 0.0, 1.0)
+				for chunk in death["chunks"]:
+					var lying = base + (chunk["mid"] - base).rotated(PI / 2)  # where it sat on the fallen King
+					var pos = center + lying + chunk["vel"] * t * 0.7 + Vector2(0, GRAVITY * t * t / 2)
+					draw_set_transform(pos, PI / 2 + chunk["spin"] * t)
+					draw_polys(chunk["polys"], faded(body, alpha), faded(line, alpha))
+
+		"finale":
+			var cut: Vector2 = death["cut"]
+			var pivot = Vector2(0, -2)
+			var top_shift = cut * 16.0 + Vector2(0, 10.0)  # where the top half ends up after the slice
+			if age < FINALE_SLASH:
+				# A full backflip away from the hit, then she lands
+				var k = clampf(age / FINALE_FLIP, 0.0, 1.0)
+				var ease_k = k * k * (3.0 - 2.0 * k)
+				var hop = Vector2(10.0 * ease_k, -sin(PI * k) * 46.0)
+				draw_set_transform(center + hop, -TAU * ease_k)
+				draw_piece(type, Vector2.ZERO, body, line)
+			elif age < FINALE_CRUMBLE:
+				var land = center + Vector2(10, 0)
+				var top = clip_to(piece_polygons(type, 1.0), half_plane(pivot, cut, 1.0))
+				var bottom = clip_to(piece_polygons(type, 1.0), half_plane(pivot, cut, -1.0))
+				var k = clampf((age - FINALE_SLASH) / (FINALE_CRUMBLE - FINALE_SLASH), 0.0, 1.0)
+				draw_set_transform(land, 0.0)
+				draw_polys(bottom, body, line)
+				draw_set_transform(land + top_shift * k, 0.35 * k)
+				draw_polys(top, body, line)
+				if age < FINALE_SLASH + 0.22:
+					draw_set_transform(land, 0.0)
+					var slash_a = 1.0 - (age - FINALE_SLASH) / 0.22
+					draw_line(pivot - cut * 40, pivot + cut * 40, Color(1, 0.95, 0.7, slash_a), 4.0)
+			else:
+				# Both halves break apart and fall, with a burst of gold
+				var t = age - FINALE_CRUMBLE
+				var land = center + Vector2(10, 0)
+				var alpha = clampf(1.0 - t / (total - FINALE_CRUMBLE), 0.0, 1.0)
+				draw_set_transform(Vector2.ZERO, 0.0)
+				draw_soft_glow(land, 30.0 + 120.0 * t, GOLD, 0.5 * maxf(0.0, 1.0 - t * 1.6))
+				for chunk in death["chunks"]:
+					var mid: Vector2 = chunk["mid"]
+					var on_top = mid.y < pivot.y + (mid.x - pivot.x) * cut.y / cut.x
+					var start = land + mid + (top_shift if on_top else Vector2.ZERO)
+					var pos = start + chunk["vel"] * t + Vector2(0, GRAVITY * t * t / 2)
+					draw_set_transform(pos, chunk["spin"] * t)
+					draw_polys(chunk["polys"], faded(body, alpha), faded(line, alpha))
+
 		"crumble":
 			if age < CRUMBLE_DELAY:
 				# Shake in one piece first
@@ -2077,16 +2181,179 @@ func draw_death(death: Dictionary):
 #  Credits
 # =====================================================================
 
+const CREDITS_LAST_LINE = "Thanks for playing!"
+const SPECIAL_CONGRATS = "Congratulations!"
+const SPECIAL_THANKS = "Thank You So Much for Playing My Game!"
+const CREDITS_HOLD_Y = 300.0      # the last line stops here
+const CREDITS_END_PAUSE = 4.0     # seconds to linger on the last line before returning to the title
+
+
+func leave_credits():
+	if credits_return_to_lobby:
+		go_to_lobby()
+	else:
+		go_to_title()
+
+
 func show_credits():
+	# The special version plays after beating the Dark Queen
+	credits_special = (secret_victory and state == "won") or \
+		((state == "title" or state == "lobby") and crown_earned)
+	credits_return_to_lobby = state == "lobby"
 	credits_scroll = 0.0
+	if credits_special:
+		credits_scroll = get_viewport_rect().size.y - 170  # the congratulations is on screen at once
+	# Work out when the last line reaches its resting place: the credits end then
+	var offset = 0.0
+	var all_lines = credits_lines()
+	for n in all_lines.size() - 1:  # everything above the last line
+		offset += all_lines[n][1] * 1.6
+	credits_hold_scroll = get_viewport_rect().size.y + offset - CREDITS_HOLD_Y
+	credits_end_time = (credits_hold_scroll - credits_scroll) / CREDITS_SPEED
+	credits_time = 0.0
+	credits_scene_shown = -1
+	credit_deaths.clear()
+	position = Vector2.ZERO
 	state = "credits"
 	queue_redraw()
+
+
+# The fights along the bottom of the credits: [hero, enemy type, what happens, critical hit?]
+# Normal credits: one fight per rank, looping.
+const CREDIT_SCENES = [
+	["pawn", "pawn", "fall", false],
+	["knight", "knight", "slice", false],
+	["bishop", "bishop", "fly", true],
+	["rook", "rook", "crumble", true],
+	["queen", "king", "king_end", false],
+]
+# Dark Queen credits: every early form is blocked, then the Final Form finishes her. Plays once.
+const CREDIT_SPECIAL_SCENES = [
+	["pawn", "dark_queen", "deny", false],
+	["knight", "dark_queen", "deny", false],
+	["bishop", "dark_queen", "deny", false],
+	["rook", "dark_queen", "deny", false],
+	["queen", "dark_queen", "transform", false],
+	["final", "dark_queen", "finale", true],
+]
+const CREDIT_SCENE_TIME = 3.4     # seconds per normal fight
+const CREDIT_HIT_TIME = 1.25      # when in a normal fight the blow lands
+const CREDIT_KIND_TIME = {"deny": 2.4, "transform": 2.6, "finale": 3.6, "king_end": 5.5}
+const KING_CRUMBLE_AT = CREDIT_HIT_TIME + 2.2   # seconds into the King's fight when he crumbles
+const CREDIT_EVENT_TIME = {"deny": 1.1, "transform": 1.6, "finale": 1.25}
+const CREDIT_PORTRAITS = {"pawn": 3, "knight": 7, "bishop": 11, "rook": 14, "queen": 20, "final": 0}
+const CREDIT_THEMES = {"pawn": "stone", "knight": "wood", "bishop": "slate", "rook": "slate",
+	"queen": "final", "final": "secret"}
+
+
+func credit_scenes() -> Array:
+	return CREDIT_SPECIAL_SCENES if credits_special else CREDIT_SCENES
+
+
+func credit_scene_length(scene: Array) -> float:
+	return CREDIT_KIND_TIME.get(scene[2], CREDIT_SCENE_TIME)
+
+
+# Start time of each fight. Special: back to back from the start. Normal: spread out so the
+# King's final crumble lands just as the last line of the credits arrives.
+func credit_starts() -> Array:
+	var scenes = credit_scenes()
+	var starts = []
+	if credits_special:
+		# Four blocked attacks spread out, then the transformation runs straight into the finale,
+		# timed so the Dark Queen crumbles just as the closing words arrive
+		var finale_start = maxf(credits_end_time - (CREDIT_EVENT_TIME["finale"] + FINALE_CRUMBLE), 14.0)
+		var transform_start = finale_start - credit_scene_length(scenes[4])
+		var gap = (transform_start - 1.0) / 4.0
+		for k in 4:
+			starts.append(1.0 + gap * k)
+		starts.append(transform_start)
+		starts.append(finale_start)
+		return starts
+	var king_start = maxf(credits_end_time - KING_CRUMBLE_AT, 8.0)
+	var gap = (king_start - 2.0) / (scenes.size() - 1)
+	for k in scenes.size():
+		starts.append(2.0 + gap * k)
+	return starts
+
+
+# [scene, seconds into it, scene index, holding the Dark Queen victory pose?]
+func credit_scene_now() -> Array:
+	var scenes = credit_scenes()
+	var starts = credit_starts()
+	var k = 0
+	for n in scenes.size():
+		if credits_time >= starts[n]:
+			k = n
+	var t = credits_time - starts[k]
+	var holding = credits_special and k == scenes.size() - 1 and t >= credit_scene_length(scenes[k])
+	return [scenes[k], t, k, holding]
+
+
+func update_credit_fights(delta: float):
+	credits_time += delta
+	var now = credit_scene_now()
+	var scene: Array = now[0]
+	var event_time = CREDIT_EVENT_TIME.get(scene[2], CREDIT_HIT_TIME)
+	if not now[3] and now[1] >= event_time and credits_scene_shown != now[2]:
+		credits_scene_shown = now[2]  # this scene's big moment happens once
+		match scene[2]:
+			"deny":
+				play_sfx("block")
+			"transform":
+				play_sfx("promotion")
+			_:
+				start_credit_death(scene)
+	for death in credit_deaths:
+		death["age"] += delta
+		if death.has("shake"):
+			death["shake"] = maxf(0.0, death["shake"] - delta)
+	credit_deaths = credit_deaths.filter(func(d): return d["age"] < DEATH_TIME[d["kind"]])
+
+
+func start_credit_death(scene: Array):
+	var info = ENEMY_TYPES[scene[1]]
+	var death = {"type": info.get("piece", scene[1]), "pos": Vector2i(5, 0), "age": 0.0,
+		"kind": scene[2], "color": info.get("color", ENEMY_COLOR),
+		"outline": info.get("outline", OUTLINE_COLOR)}
+	match scene[2]:
+		"fall": death["dir"] = 1.0
+		"slice": death["cut"] = Vector2(1, -0.45).normalized()
+		"fly": death["fly_dir"] = Vector2(1, -0.25).normalized()
+		"crumble":
+			death["chunks"] = make_chunks(death["type"])
+			death["shake"] = SHAKE_TIME
+		"finale":
+			death["cut"] = Vector2(1, -0.45).normalized()
+			death["chunks"] = make_chunks(death["type"])
+		"king_end":
+			death["chunks"] = make_chunks(death["type"])
+	credit_deaths.append(death)
+	if not credits_special:
+		return  # the normal credits play their fights silently, under the music
+	play_sfx("crit" if scene[3] else "hit")
+	match scene[2]:
+		"finale":
+			play_sfx_later("death_slice", FINALE_SLASH + 0.05)
+			play_sfx_later("death_crumble", FINALE_CRUMBLE + 0.05)
+		_:
+			var sound = {"fall": "death_fall", "slice": "death_slice", "fly": "death_fly",
+				"crumble": "death_crumble"}[scene[2]]
+			play_sfx_later(sound, 0.12)
 
 
 # Each line: [text, font size, color]
 func credits_lines() -> Array:
 	var dim = Color(1, 1, 1, 0.55)
-	var lines = [
+	var lines = []
+	if credits_special:
+		lines.append_array([
+			["THE DARK QUEEN HAS FALLEN", 46, GOLD],
+			["You claimed the Gold Crown.", 22, Color.WHITE],
+			["Your Pawn's promotion is complete.", 20, Color(1, 1, 1, 0.8)],
+			["", 70, dim],
+		])
+	lines.append_array([
 		["PAWN'S PROMOTION", 52, GOLD],
 		["A chess tactics RPG", 20, dim],
 		["", 40, dim],
@@ -2105,7 +2372,7 @@ func credits_lines() -> Array:
 		["", 30, dim],
 		["Sound", 18, dim],
 		["Kenney (kenney.nl)", 26, Color.WHITE],
-		["Extra sounds and the credits song were generated in code", 18, Color.WHITE],
+		["Extra sounds were generated in code", 18, Color.WHITE],
 		["", 30, dim],
 		["Music", 18, dim],
 		["\"Medieval: King's Feast\" and \"The Old Tower Inn\" (chiptune) by RandomMind", 18, Color.WHITE],
@@ -2117,34 +2384,164 @@ func credits_lines() -> Array:
 		["\"Throne Room\" by Of Far Different Nature (fardifferent.carrd.co)", 18, Color.WHITE],
 		["CC-BY 4.0, via OpenGameArt.org", 16, dim],
 		["", 50, dim],
-		["Thanks for playing!", 40, GOLD],
-		["", 80, dim],
 		["Godot Engine license", 16, dim],
-	]
+	])
 	# Godot's MIT license asks games to include its license text
 	for license_line in Engine.get_license_text().split("\n"):
 		lines.append([license_line, 12, Color(1, 1, 1, 0.4)])
+	lines.append(["", 70, dim])
+	if credits_special:
+		lines.append([SPECIAL_CONGRATS, 54, GOLD])
+		lines.append([SPECIAL_THANKS, 30, GOLD])  # the credits stop with this line on screen
+	else:
+		lines.append([CREDITS_LAST_LINE, 40, GOLD])
 	return lines
+
+
+const CREDITS_TEXT_BOTTOM = 508.0  # the text fades out above the fight strip
 
 
 func draw_credits(font: Font):
 	var screen = get_viewport_rect().size
 	var top_left = -position
-	draw_rect(Rect2(top_left, screen), Color("#0d0c10"))
+	draw_rect(Rect2(top_left, screen), Color("#140d1c") if credits_special else Color("#0d0c10"))
+	var now = credit_scene_now()
+	var scene: Array = now[0]
+	var local_t: float = now[1]
+	var holding: bool = now[3]
+
+	# Background: this fight's portrait, large and dim, fading between fights
+	var level = CREDIT_PORTRAITS[scene[0]]
+	var picture = art("portraits/portrait_final" if level == 0 else "portraits/portrait_%02d" % level)
+	if picture != null:
+		var fade = 1.0 if holding else clampf(minf(local_t / 0.6, (credit_scene_length(scene) - local_t) / 0.6), 0.0, 1.0)
+		var size = Vector2(728, 532)
+		draw_texture_rect(picture, Rect2(Vector2((screen.x - size.x) / 2, 0), size), false,
+			Color(1, 1, 1, 0.22 * fade))
+
+	# Twinkling sparkles drifting upward (purple and gold for the Dark Queen version)
+	var rng = RandomNumberGenerator.new()
+	rng.seed = 7
+	for k in 46:
+		var x = rng.randf_range(0, screen.x)
+		var speed = rng.randf_range(6, 18)
+		var sy = fposmod(rng.randf_range(0, screen.y) - credits_time * speed, screen.y)
+		var twinkle = pow(maxf(0.0, sin(credits_time * rng.randf_range(1.5, 3.5) + k)), 3.0)
+		var spark = GOLD
+		if credits_special and k % 2 == 0:
+			spark = Color("#b07cff")
+		var r = rng.randf_range(1.5, 3.2) * (0.6 + 0.6 * twinkle)
+		draw_circle(top_left + Vector2(x, sy), r * 2.5, Color(spark, 0.12 * twinkle))
+		draw_circle(top_left + Vector2(x, sy), r, Color(spark.lightened(0.4), 0.8 * twinkle))
+
+	# Scrolling credits text, faded at the top and above the fight strip
 	var y = screen.y - credits_scroll
 	var total = 0.0
 	for line in credits_lines():
 		var gap = line[1] * 1.6
-		if line[0] != "" and y > -40 and y < screen.y + 40:
-			draw_string(font, top_left + Vector2(0, y), line[0],
-				HORIZONTAL_ALIGNMENT_CENTER, screen.x, line[1], line[2])
+		if line[0] != "" and y > -40 and y < CREDITS_TEXT_BOTTOM + 20:
+			var alpha = clampf(minf((y - 10) / 60.0, (CREDITS_TEXT_BOTTOM - y) / 60.0), 0.0, 1.0)
+			var col: Color = line[2]
+			if credits_special and (line[0] == SPECIAL_CONGRATS or line[0] == SPECIAL_THANKS):
+				# The closing words glow and pulse, with a crown above them
+				if line[0] == SPECIAL_CONGRATS:
+					draw_soft_glow(top_left + Vector2(screen.x / 2, y - 18), 200.0, GOLD, 0.25 * alpha)
+					draw_icon("crown_a", top_left + Vector2(screen.x / 2, y - 92), 64, Color(1, 1, 1, alpha))
+				draw_glowing_label(font, top_left + Vector2(0, y), screen.x, line[0], line[1],
+					0.0 if line[0] == SPECIAL_CONGRATS else 1.2)
+			else:
+				draw_text(font, top_left + Vector2(0, y), line[0], line[1], Color(col, col.a * alpha),
+					HORIZONTAL_ALIGNMENT_CENTER, screen.x)
 		y += gap
 		total += gap
-	# Start over once everything has scrolled past
-	if credits_scroll > total + screen.y:
-		credits_scroll = 0.0
-	draw_string(font, top_left + Vector2(0, screen.y - 14), "Press any key to return",
+
+	draw_credit_fight(font, screen, scene, local_t, holding)
+	draw_string(font, top_left + Vector2(0, screen.y - 10), "Press any key to return",
 		HORIZONTAL_ALIGNMENT_RIGHT, screen.x - 16, 13, Color(1, 1, 1, 0.35))
+
+
+func draw_ground_shadow(pos: Vector2, alpha: float):
+	draw_set_transform(pos, 0.0, Vector2(1.0, 0.22))
+	draw_circle(Vector2.ZERO, 22.0, Color(0, 0, 0, 0.45 * alpha))
+	draw_set_transform(Vector2.ZERO, 0.0)
+
+
+# One fight along a glowing ground line: the hero slides up and strikes
+func draw_credit_fight(font: Font, screen: Vector2, scene: Array, t: float, holding: bool):
+	var origin = Vector2(screen.x / 2 - TILE_SIZE * 4, 548)
+	# A soft glowing ground line instead of a board, fading out at both ends
+	var ground_y = origin.y + TILE_SIZE - 8
+	var ground_col = Color("#b07cff") if credits_special else GOLD
+	for i in 64:
+		var f = float(i) / 63.0
+		var a = sin(PI * f) * 0.35
+		draw_rect(Rect2(Vector2(origin.x + f * TILE_SIZE * 8 - 4, ground_y), Vector2(9, 2)), Color(ground_col, a))
+	var kind: String = scene[2]
+	var length = credit_scene_length(scene)
+	var event_time = CREDIT_EVENT_TIME.get(kind, CREDIT_HIT_TIME)
+	var enemy_cell = origin + cell_center(Vector2i(5, 0))
+
+	# Hero: normal fights and denied attacks fade in and slide up from square 1
+	var appear = clampf(minf(t / 0.3, (length - t) / 0.4), 0.0, 1.0)
+	var slide = clampf((t - 0.3) / 0.6, 0.0, 1.0)
+	slide = slide * slide * (3.0 - 2.0 * slide)
+	var hero_pos = origin + cell_center(Vector2i(1, 0)).lerp(cell_center(Vector2i(4, 0)), slide)
+	if kind == "transform":
+		appear = clampf(t / 0.3, 0.0, 1.0)
+		hero_pos = origin + cell_center(Vector2i(1, 0))  # transforms where every attacker started
+	elif kind == "finale":
+		appear = 1.0  # then the Final Form slides up and strikes
+	var lunge_t = (t - (event_time - 0.15)) / 0.3
+	if kind != "transform" and lunge_t > 0.0 and lunge_t < 1.0:
+		hero_pos.x += sin(PI * lunge_t) * 18.0
+	if kind == "deny" and t > event_time:
+		# Blocked: knocked back half a square with a little hop
+		var k = clampf((t - event_time) / 0.35, 0.0, 1.0)
+		hero_pos += Vector2(-34.0 * k, -sin(PI * k) * 14.0)
+
+	var final_form = scene[0] == "final" or (kind == "transform" and t >= event_time)
+	if kind == "transform" and t < event_time:
+		# Gold light gathers around the Queen, and she trembles
+		var build = clampf((t - 0.5) / (event_time - 0.5), 0.0, 1.0)
+		draw_soft_glow(hero_pos, 30.0 + 40.0 * build, GOLD, 0.6 * build)
+		hero_pos += Vector2(sin(t * 60.0), cos(t * 47.0)) * 2.0 * build
+	if final_form:
+		draw_soft_glow(hero_pos, 46.0, GOLD, 0.35 + 0.15 * sin(credits_time * 3.0))
+	var hero_piece = "queen" if final_form else scene[0]
+	var hero_fill = Color("#f7d774") if final_form else PLAYER_COLOR
+	var hero_line = GOLD if final_form else OUTLINE_COLOR
+	draw_ground_shadow(Vector2(hero_pos.x, ground_y), appear)
+	draw_piece(hero_piece, hero_pos, Color(hero_fill, appear), Color(hero_line, appear))
+	if final_form:
+		draw_icon("crown_a", hero_pos + Vector2(0, -38), 26, Color(1, 1, 1, appear))
+	if kind == "transform" and t >= event_time:
+		var a = clampf(1.0 - (t - event_time) / 0.45, 0.0, 1.0)  # the flash
+		draw_rect(Rect2(origin + Vector2(0, -60), Vector2(TILE_SIZE * 8, TILE_SIZE + 70)), Color(1, 1, 1, 0.85 * a))
+		var text_a = clampf((t - event_time) / 0.3, 0.0, 1.0)
+		draw_text(font, Vector2(hero_pos.x - 110, origin.y - 16), "FINAL FORM", 22, Color(GOLD, text_a),
+			HORIZONTAL_ALIGNMENT_CENTER, 220)
+
+	# Enemy: alive until the blow lands (the Dark Queen survives every denied attack)
+	var info = ENEMY_TYPES[scene[1]]
+	var enemy_alive = (t < event_time or kind == "deny" or kind == "transform") and not holding
+	if enemy_alive:
+		var enemy_appear = 1.0 if credits_special else clampf(t / 0.3, 0.0, 1.0)
+		draw_ground_shadow(Vector2(enemy_cell.x, ground_y), enemy_appear)
+		draw_piece(info.get("piece", scene[1]), enemy_cell,
+			Color(info.get("color", ENEMY_COLOR), enemy_appear), Color(info.get("outline", OUTLINE_COLOR), enemy_appear))
+	if kind == "deny" and t >= event_time and t < event_time + 0.6:
+		# Her shield flashes and the attack bounces off
+		var k = (t - event_time) / 0.6
+		draw_arc(enemy_cell, 30.0 + 14.0 * k, 0, TAU, 40, Color("#b07cff", 1.0 - k), 4.0)
+		draw_soft_glow(enemy_cell, 40.0, Color("#b07cff"), 0.5 * (1.0 - k))
+		draw_text(font, enemy_cell + Vector2(-110, -40 - 22 * k), "BLOCKED!", 18, Color("#d4b8ff", 1.0 - k),
+			HORIZONTAL_ALIGNMENT_CENTER, 220)
+	for death in credit_deaths:
+		draw_death(death, origin)
+	if scene[3] and t >= event_time and t < event_time + 0.9:  # a crit: say so
+		var a = 1.0 - (t - event_time) / 0.9
+		draw_text(font, enemy_cell + Vector2(-110, -46 - 20 * (1.0 - a)), "CRITICAL HIT!", 17,
+			Color(GOLD, a), HORIZONTAL_ALIGNMENT_CENTER, 220)
 
 
 # The promotion arch: Pawn to Queen along a golden arc, each rank larger and more golden.
@@ -2256,7 +2653,8 @@ func draw_title_screen(font: Font):
 		not has_save, 20)
 	y += 56
 	add_button(font, Rect2(top_left + Vector2(cx - 150, y), Vector2(144, 40)), "How to Play", "help", false, 16)
-	add_button(font, Rect2(top_left + Vector2(cx + 6, y), Vector2(144, 40)), "Credits", "credits", false, 16)
+	add_button(font, Rect2(top_left + Vector2(cx + 6, y), Vector2(144, 40)),
+		"Special Credits" if crown_earned else "Credits", "credits", false, 16)
 	if confirm_new_game:
 		draw_text(font, top_left + Vector2(0, y + 64),
 			"This will erase your save. Click New Game again to start over.",
@@ -2858,7 +3256,7 @@ func _draw():
 			for line in reward_lines:
 				var highlight = (line.begins_with("PROMOTED") or line.begins_with("FLAWLESS")
 						or line.begins_with("SECRET") or line.begins_with("You defeated the King")
-						or line.begins_with("REWARD"))
+						or line.begins_with("REWARD") or line.begins_with("SPECIAL"))
 				var line_color = GOLD if highlight else Color.WHITE
 				draw_string(font, top_left + Vector2(0, text_y), line,
 					HORIZONTAL_ALIGNMENT_CENTER, screen.x, 24, line_color)
@@ -2869,7 +3267,9 @@ func _draw():
 		if state == "lost":
 			entries = [["Retry", "replay", true], ["Lobby", "lobby", false]]
 		elif secret_win:
-			entries = [["Credits", "credits", true], ["Replay", "replay", false], ["Lobby", "lobby", false]]
+			entries = [["Special Credits", "credits", true], ["Replay", "replay", false], ["Lobby", "lobby", false]]
+		elif checkmate:
+			entries = [["Lobby", "lobby", true], ["Credits", "credits", false], ["Replay", "replay", false]]
 		elif not in_secret() and current_level + 1 < level_count:
 			entries = [["Next Level", "next", true], ["Replay", "replay", false], ["Lobby", "lobby", false]]
 		else:
@@ -3213,7 +3613,7 @@ func _unhandled_input(event):
 		var any_key = event is InputEventKey and event.pressed and not event.echo
 		var any_click = event is InputEventMouseButton and event.pressed
 		if any_key or any_click:
-			go_to_title()
+			leave_credits()
 		return
 
 	# Track the mouse for hover effects on buttons
@@ -3371,7 +3771,7 @@ func handle_key(key: Key) -> bool:
 			reset_level()
 		return true
 
-	if state == "won" and key == KEY_C and secret_victory:
+	if state == "won" and key == KEY_C and (secret_victory or checkmate):
 		show_credits()
 		return true
 

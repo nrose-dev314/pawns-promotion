@@ -30,7 +30,7 @@ and the game's own backgrounds.
 | Music Jingles | Kenney | https://kenney.nl/assets/music-jingles | CC0 |
 
 Some sounds layer several Kenney sounds together. The rock-crumble gravel, the funeral bell,
-the checkmate fanfare and the secret victory / credits song were generated from scratch in code.
+the checkmate fanfare, and the block and fly-off sounds were generated from scratch in code.
 `tools/make_sounds.py` rebuilds every file in `audio/` from the Kenney packs.
 
 ## Music (via OpenGameArt.org)
@@ -41,6 +41,6 @@ the checkmate fanfare and the secret victory / credits song were generated from 
 | Boss Battle #2 [Symphonic Metal] | The Dark Queen | nene | https://opengameart.org/node/84428 | CC0 |
 | Mysterious Ambience (song21) | Battles (levels 4-6) | cynicmusic (pixelsphere.org) | https://opengameart.org/content/mysterious-ambience-song21 | CC0 |
 | War Theme | Battles (levels 7-9) | Spring Spring | https://opengameart.org/content/war-theme | CC0 |
-| Throne Room | The King's Throne (level 10) | Of Far Different Nature (https://fardifferent.carrd.co/) | https://opengameart.org/content/throne-room | CC-BY 4.0 |
+| Throne Room | The King's Throne (level 10) and the credits | Of Far Different Nature (https://fardifferent.carrd.co/) | https://opengameart.org/content/throne-room | CC-BY 4.0 |
 
 Tracks were converted to .ogg and lowered in volume (and softened with a gentle filter) for the game.
