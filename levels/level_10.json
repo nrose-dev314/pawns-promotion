@@ -1,52 +1,52 @@
 {
-	"name": "The King's Throne",
-	"theme": "final",
-	"xp": 400,
-	"layout": [
-		"...####...",
-		"..######..",
-		".########.",
-		"##########",
-		"##########",
-		"##########"
-	],
-	"player_start": [
-		4,
-		5
-	],
-	"enemies": [
-		{
-			"type": "king",
-			"pos": [
-				4,
-				0
-			],
-			"level": 3,
-			"summon_level": 5
-		},
-		{
-			"type": "rook",
-			"pos": [
-				1,
-				3
-			],
-			"level": 3
-		},
-		{
-			"type": "rook",
-			"pos": [
-				8,
-				3
-			],
-			"level": 3
-		},
-		{
-			"type": "bishop",
-			"pos": [
-				2,
-				2
-			],
-			"level": 4
-		}
-	]
+ "name": "The King's Throne",
+ "theme": "final",
+ "xp": 700,
+ "layout": [
+  "...####...",
+  "..######..",
+  ".########.",
+  "##########",
+  "##########",
+  "##########"
+ ],
+ "player_start": [
+  4,
+  5
+ ],
+ "enemies": [
+  {
+   "type": "king",
+   "pos": [
+    4,
+    0
+   ],
+   "level": 3,
+   "summon_level": 5
+  },
+  {
+   "type": "rook",
+   "pos": [
+    1,
+    3
+   ],
+   "level": 3
+  },
+  {
+   "type": "rook",
+   "pos": [
+    8,
+    3
+   ],
+   "level": 3
+  },
+  {
+   "type": "bishop",
+   "pos": [
+    2,
+    2
+   ],
+   "level": 4
+  }
+ ]
 }

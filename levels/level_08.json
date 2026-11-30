@@ -1,51 +1,51 @@
 {
-	"name": "The Queen Arrives",
-	"theme": "slate",
-	"xp": 300,
-	"layout": [
-		"###....###",
-		"##########",
-		"...####...",
-		"...####...",
-		"##########",
-		"###....###"
-	],
-	"player_start": [
-		1,
-		5
-	],
-	"enemies": [
-		{
-			"type": "queen",
-			"pos": [
-				8,
-				0
-			],
-			"level": 1
-		},
-		{
-			"type": "rook",
-			"pos": [
-				8,
-				4
-			],
-			"level": 2
-		},
-		{
-			"type": "bishop",
-			"pos": [
-				5,
-				2
-			],
-			"level": 2
-		},
-		{
-			"type": "knight",
-			"pos": [
-				4,
-				3
-			],
-			"level": 2
-		}
-	]
+ "name": "The Queen Arrives",
+ "theme": "slate",
+ "xp": 460,
+ "layout": [
+  "###....###",
+  "##########",
+  "...####...",
+  "...####...",
+  "##########",
+  "###....###"
+ ],
+ "player_start": [
+  1,
+  5
+ ],
+ "enemies": [
+  {
+   "type": "queen",
+   "pos": [
+    8,
+    0
+   ],
+   "level": 1
+  },
+  {
+   "type": "rook",
+   "pos": [
+    8,
+    4
+   ],
+   "level": 2
+  },
+  {
+   "type": "bishop",
+   "pos": [
+    5,
+    2
+   ],
+   "level": 2
+  },
+  {
+   "type": "knight",
+   "pos": [
+    4,
+    3
+   ],
+   "level": 2
+  }
+ ]
 }

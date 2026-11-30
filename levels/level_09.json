@@ -1,51 +1,51 @@
 {
-	"name": "Twin Queens",
-	"theme": "slate",
-	"xp": 340,
-	"layout": [
-		"#.##..##.#",
-		"##########",
-		"##.####.##",
-		"##.####.##",
-		"##########",
-		"#.##..##.#"
-	],
-	"player_start": [
-		4,
-		4
-	],
-	"enemies": [
-		{
-			"type": "queen",
-			"pos": [
-				3,
-				0
-			],
-			"level": 1
-		},
-		{
-			"type": "queen",
-			"pos": [
-				6,
-				1
-			],
-			"level": 1
-		},
-		{
-			"type": "rook",
-			"pos": [
-				9,
-				2
-			],
-			"level": 1
-		},
-		{
-			"type": "knight",
-			"pos": [
-				0,
-				3
-			],
-			"level": 2
-		}
-	]
+ "name": "Twin Queens",
+ "theme": "slate",
+ "xp": 560,
+ "layout": [
+  "#.##..##.#",
+  "##########",
+  "##.####.##",
+  "##.####.##",
+  "##########",
+  "#.##..##.#"
+ ],
+ "player_start": [
+  4,
+  4
+ ],
+ "enemies": [
+  {
+   "type": "queen",
+   "pos": [
+    3,
+    0
+   ],
+   "level": 1
+  },
+  {
+   "type": "queen",
+   "pos": [
+    6,
+    1
+   ],
+   "level": 1
+  },
+  {
+   "type": "rook",
+   "pos": [
+    9,
+    2
+   ],
+   "level": 1
+  },
+  {
+   "type": "knight",
+   "pos": [
+    0,
+    3
+   ],
+   "level": 2
+  }
+ ]
 }

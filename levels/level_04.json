@@ -1,43 +1,43 @@
 {
-	"name": "Two Riders",
-	"theme": "wood",
-	"xp": 180,
-	"layout": [
-		"####..####",
-		"##########",
-		".########.",
-		".########.",
-		"##########",
-		"####..####"
-	],
-	"player_start": [
-		4,
-		3
-	],
-	"enemies": [
-		{
-			"type": "knight",
-			"pos": [
-				1,
-				0
-			],
-			"level": 1
-		},
-		{
-			"type": "knight",
-			"pos": [
-				8,
-				0
-			],
-			"level": 2
-		},
-		{
-			"type": "pawn",
-			"pos": [
-				6,
-				1
-			],
-			"level": 3
-		}
-	]
+ "name": "Two Riders",
+ "theme": "wood",
+ "xp": 180,
+ "layout": [
+  "####..####",
+  "##########",
+  ".########.",
+  ".########.",
+  "##########",
+  "####..####"
+ ],
+ "player_start": [
+  4,
+  3
+ ],
+ "enemies": [
+  {
+   "type": "knight",
+   "pos": [
+    1,
+    0
+   ],
+   "level": 2
+  },
+  {
+   "type": "knight",
+   "pos": [
+    8,
+    0
+   ],
+   "level": 2
+  },
+  {
+   "type": "pawn",
+   "pos": [
+    6,
+    1
+   ],
+   "level": 3
+  }
+ ]
 }

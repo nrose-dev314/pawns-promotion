@@ -49,7 +49,9 @@ const LUNGE_TIME = 0.3         # seconds for an enemy's attack lunge (out and ba
 const ENEMY_PHASE_GAP = 0.15   # short beat between moving and each attack
 const MAX_MESSAGES = 5
 const MAX_ENEMIES = 5
-const SAVE_PATH = "user://save.json"
+const SAVE_SLOTS = 3                      # separate saves, e.g. one per family member
+const OLD_SAVE_PATH = "user://save.json"  # single save from before slots: becomes slot 1
+const SETTINGS_PATH = "user://settings.json"
 const DANGER_COLOR = Color(0.9, 0.1, 0.1, 0.45)   # where enemies can attack
 const REACH_COLOR = Color(0.1, 0.75, 0.2, 0.5)    # where you can attack
 const POPUP_TIME = 0.9         # seconds a damage number stays on screen
@@ -86,12 +88,15 @@ const BASE_DEFENSE = 2          # +1 every 2 levels
 const BASE_LUCK = 10            # % chance of a critical hit
 const LUCK_PER_LEVEL = 1
 const XP_STEP = 50              # XP needed for next level = XP_STEP * current level
-const REPLAY_XP_MULT = 0.5
+const REPLAY_XP_MULT = 0.75
 const CRIT_MULTIPLIER = 1.5
 
 const RANKS = ["pawn", "knight", "bishop", "rook", "queen"]
 const RANK_LEVELS = {"pawn": 1, "knight": 4, "bishop": 8, "rook": 12, "queen": 15}
-const RANK_REGEN = {"pawn": 0, "knight": 5, "bishop": 10, "rook": 15, "queen": 20}
+# HP healed at the start of each turn. Kept below what one enemy deals, so fights are won by
+# fighting, not outlasting. The Queen starts at 10 and gains +2 every level (20 at level 20).
+const RANK_REGEN = {"pawn": 0, "knight": 3, "bishop": 5, "rook": 7, "queen": 10}
+const QUEEN_REGEN_PER_LEVEL = 2
 
 # ---------- Enemy types (placeholder numbers) ----------
 # Each type has its own level-1 stats ("hp", "str", "def") and growth per level
@@ -220,7 +225,10 @@ var win_pending = false        # the last enemy just fell; victory screen is com
 var show_moves = false         # the Moves & Attacks card is open
 var moves_tab = "you"          # "you" or "enemies"
 var promo_from = ""            # rank before a promotion, until its card has been shown
-var has_save = false
+var has_save = false            # any slot has a save
+var current_slot = 1            # which save slot is being played
+var slot_info = {}              # slot number -> its saved data (empty if the slot is free)
+var confirm_delete_slot = 0     # slot waiting for a second Delete click
 var fight_started = false      # player has acted in this level (leaving now = defeat)
 var pending_confirm = ""       # "restart" or "menu" while waiting for a second key press
 var last_fight_abandoned = false
@@ -248,7 +256,9 @@ func _ready():
 	if cursor != null:
 		Input.set_custom_mouse_cursor(cursor, Input.CURSOR_ARROW, Vector2(2, 2))
 	setup_audio()
-	has_save = load_progress()
+	migrate_old_save()
+	current_slot = load_last_slot()
+	refresh_slots()
 	state = "title"
 	queue_redraw()
 
@@ -515,6 +525,26 @@ func close_moves():
 
 
 func do_action(action: String):
+	# Save slots on the title screen
+	if action.begins_with("delete:"):
+		var slot = int(action.substr(7))
+		play_sfx("select")
+		if confirm_delete_slot == slot:
+			delete_slot(slot)  # second click: erase it
+			confirm_delete_slot = 0
+		else:
+			confirm_delete_slot = slot
+		queue_redraw()
+		return
+	confirm_delete_slot = 0
+	if action.begins_with("slot:"):
+		var slot = int(action.substr(5))
+		play_sfx("select")
+		if slot_info.get(slot, {}).is_empty():
+			new_game(slot)
+		else:
+			continue_game(slot)
+		return
 	if action == "moves":
 		if state == "lobby" or state == "player_turn":
 			open_moves()
@@ -863,7 +893,9 @@ func lobby_step(direction: int):
 #  Title screen
 # =====================================================================
 
-func continue_game():
+func continue_game(slot: int = current_slot):
+	current_slot = slot
+	remember_slot()
 	load_progress()
 	if last_fight_abandoned:
 		lobby_notices.append("Your last battle was left unfinished and counted as a defeat.")
@@ -871,11 +903,10 @@ func continue_game():
 	go_to_lobby()
 
 
-func new_game():
+func new_game(slot: int = current_slot):
 	show_help = true  # show How to Play at the start of every new game
-	if FileAccess.file_exists(SAVE_PATH):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
-	has_save = false
+	current_slot = slot
+	remember_slot()
 	char_level = 1
 	xp = 0
 	cleared.clear()
@@ -884,12 +915,14 @@ func new_game():
 	crown_earned = false
 	fight_started = false
 	lobby_notices.clear()
+	save_progress()  # the slot shows as taken right away
 	go_to_lobby()
 
 
 func go_to_title():
 	title_time = 0.0
-	has_save = FileAccess.file_exists(SAVE_PATH)
+	refresh_slots()
+	confirm_delete_slot = 0
 	confirm_new_game = false
 	popups.clear()
 	deaths.clear()
@@ -901,12 +934,12 @@ func handle_title_key(key: Key) -> bool:
 	if key == KEY_K:
 		show_credits()
 		return true
-	var start_key = key == KEY_ENTER or key == KEY_SPACE
-	if has_save and (key == KEY_C or start_key):
-		continue_game()
+	# 1-3 pick a slot; Enter / C continues the last slot played
+	if key >= KEY_1 and key < KEY_1 + SAVE_SLOTS:
+		do_action("slot:%d" % (key - KEY_1 + 1))
 		return true
-	if key == KEY_N or (not has_save and start_key):
-		do_action("new_game")
+	if key == KEY_ENTER or key == KEY_SPACE or key == KEY_C:
+		do_action("slot:%d" % current_slot)
 		return true
 	return false
 
@@ -915,13 +948,75 @@ func handle_title_key(key: Key) -> bool:
 #  Saving (autosave after every victory)
 # =====================================================================
 
+func save_path(slot: int = current_slot) -> String:
+	return "user://save_%d.json" % slot
+
+
+func read_save(slot: int) -> Dictionary:
+	if not FileAccess.file_exists(save_path(slot)):
+		return {}
+	var file = FileAccess.open(save_path(slot), FileAccess.READ)
+	if file == null:
+		return {}
+	var data = JSON.parse_string(file.get_as_text())
+	return data if typeof(data) == TYPE_DICTIONARY else {}
+
+
+# Re-reads every slot for the title screen
+func refresh_slots():
+	has_save = false
+	for n in range(1, SAVE_SLOTS + 1):
+		slot_info[n] = read_save(n)
+		has_save = has_save or not slot_info[n].is_empty()
+
+
+# True if any slot has earned this (the title screen shows achievements across all slots)
+func any_slot_has(key: String) -> bool:
+	for n in slot_info:
+		var data: Dictionary = slot_info[n]
+		if key == "king":
+			if data.get("cleared", []).has(float(FINAL_LEVEL)) or data.get("cleared", []).has(FINAL_LEVEL):
+				return true
+		elif bool(data.get(key, false)):
+			return true
+	return false
+
+
+func migrate_old_save():
+	if FileAccess.file_exists(OLD_SAVE_PATH) and not FileAccess.file_exists(save_path(1)):
+		DirAccess.rename_absolute(ProjectSettings.globalize_path(OLD_SAVE_PATH),
+			ProjectSettings.globalize_path(save_path(1)))
+
+
+func load_last_slot() -> int:
+	if FileAccess.file_exists(SETTINGS_PATH):
+		var file = FileAccess.open(SETTINGS_PATH, FileAccess.READ)
+		if file != null:
+			var data = JSON.parse_string(file.get_as_text())
+			if typeof(data) == TYPE_DICTIONARY:
+				return clampi(int(data.get("last_slot", 1)), 1, SAVE_SLOTS)
+	return 1
+
+
+func remember_slot():
+	var file = FileAccess.open(SETTINGS_PATH, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify({"last_slot": current_slot}))
+
+
+func delete_slot(slot: int):
+	if FileAccess.file_exists(save_path(slot)):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(save_path(slot)))
+	refresh_slots()
+
+
 func save_progress():
 	var data = {
 		"char_level": char_level, "xp": xp, "cleared": cleared.keys(),
 		"defeats": defeats, "secret_unlocked": secret_unlocked, "crown_earned": crown_earned,
 		"fight_in_progress": fight_started and not in_secret(),
 	}
-	var file = FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	var file = FileAccess.open(save_path(), FileAccess.WRITE)
 	if file == null:
 		push_error("Could not write save file")
 		return
@@ -930,13 +1025,8 @@ func save_progress():
 
 
 func load_progress() -> bool:
-	if not FileAccess.file_exists(SAVE_PATH):
-		return false
-	var file = FileAccess.open(SAVE_PATH, FileAccess.READ)
-	if file == null:
-		return false
-	var data = JSON.parse_string(file.get_as_text())
-	if typeof(data) != TYPE_DICTIONARY:
+	var data = read_save(current_slot)
+	if data.is_empty():
 		return false
 	char_level = clampi(int(data.get("char_level", 1)), 1, MAX_LEVEL)
 	xp = maxi(0, int(data.get("xp", 0)))
@@ -1149,6 +1239,18 @@ func luck() -> int:
 
 func xp_to_next() -> int:
 	return XP_STEP * char_level
+
+
+# Regen at a character level: fixed per rank, except the Queen keeps growing
+func regen_at(level: int) -> int:
+	var rank = "pawn"
+	for r in RANKS:
+		if level >= RANK_LEVELS[r]:
+			rank = r
+	var amount = RANK_REGEN[rank]
+	if rank == "queen":
+		amount += QUEEN_REGEN_PER_LEVEL * (level - RANK_LEVELS["queen"])
+	return amount
 
 
 func player_rank() -> String:
@@ -1708,7 +1810,7 @@ func start_player_turn():
 	turn_number += 1
 	has_moved = false
 	has_attacked = false
-	var regen = RANK_REGEN[player_rank()]
+	var regen = regen_at(char_level)
 	if regen > 0 and player_hp < max_hp():
 		var healed = mini(regen, max_hp() - player_hp)
 		player_hp += healed
@@ -2198,7 +2300,7 @@ func leave_credits():
 func show_credits():
 	# The special version plays after beating the Dark Queen
 	credits_special = (secret_victory and state == "won") or \
-		((state == "title" or state == "lobby") and crown_earned)
+		(state == "title" and any_slot_has("crown_earned")) or (state == "lobby" and crown_earned)
 	credits_return_to_lobby = state == "lobby"
 	credits_scroll = 0.0
 	if credits_special:
@@ -2614,7 +2716,7 @@ func draw_promotion_arch(offset: Vector2):
 		else:
 			draw_piece(RANKS[i], center, tint, OUTLINE_COLOR)
 		# Placeholder for the crowned Final Form: a gold crown over the Queen once earned
-		if i == RANKS.size() - 1 and crown_earned:
+		if i == RANKS.size() - 1 and any_slot_has("crown_earned"):
 			draw_icon("crown_b", center + Vector2(0, -size * 0.75), size * 0.45, GOLD)
 
 
@@ -2639,37 +2741,82 @@ func draw_title_screen(font: Font):
 
 	draw_achievements(font, top_left, screen)
 
-	# Menu buttons (keys still work: C, N, H, K)
-	var y = 395.0
-	if has_save:
-		add_button(font, Rect2(top_left + Vector2(cx - 150, y), Vector2(300, 50)), "Continue", "continue", true, 22)
-		draw_text(font, top_left + Vector2(0, y + 70),
-			"Lv %d %s  -  %d of %d levels cleared" % [char_level, player_rank().capitalize(),
-				regular_cleared_count(), level_count],
-			15, Color(1, 1, 1, 0.9), HORIZONTAL_ALIGNMENT_CENTER, screen.x)
-		y += 88
-	var new_label = "Start" if not has_save else "New Game"
-	add_button(font, Rect2(top_left + Vector2(cx - 150, y), Vector2(300, 44)), new_label, "new_game",
-		not has_save, 20)
-	y += 56
+	# Save slots: click one to continue it, or start a new game in an empty one
+	var card_w = 196.0
+	var gap = 12.0
+	var x0 = cx - (card_w * SAVE_SLOTS + gap * (SAVE_SLOTS - 1)) / 2
+	for n in range(1, SAVE_SLOTS + 1):
+		draw_slot_card(font, Rect2(top_left + Vector2(x0 + (n - 1) * (card_w + gap), 396), Vector2(card_w, 122)), n)
+	var y = 532.0
 	add_button(font, Rect2(top_left + Vector2(cx - 150, y), Vector2(144, 40)), "How to Play", "help", false, 16)
 	add_button(font, Rect2(top_left + Vector2(cx + 6, y), Vector2(144, 40)),
-		"Special Credits" if crown_earned else "Credits", "credits", false, 16)
-	if confirm_new_game:
-		draw_text(font, top_left + Vector2(0, y + 64),
-			"This will erase your save. Click New Game again to start over.",
-			17, Color("#ff8a7a"), HORIZONTAL_ALIGNMENT_CENTER, screen.x)
+		"Special Credits" if any_slot_has("crown_earned") else "Credits", "credits", false, 16)
 	draw_text(font, top_left + Vector2(0, screen.y - 18), "Created by " + CREATOR_NAME, 14,
 		Color(1, 1, 1, 0.75), HORIZONTAL_ALIGNMENT_CENTER, screen.x)
+
+
+# One save slot on the title screen: level, rank, progress and badges, plus a Delete button
+func draw_slot_card(font: Font, rect: Rect2, n: int):
+	var data: Dictionary = slot_info.get(n, {})
+	var empty = data.is_empty()
+	var deleting = confirm_delete_slot == n
+	var del_rect = Rect2(rect.end - Vector2(66, 30), Vector2(58, 22))
+	if not empty:
+		buttons.append({"rect": del_rect, "action": "delete:%d" % n})  # checked before the card
+	buttons.append({"rect": rect, "action": "slot:%d" % n})
+	var hover = rect.has_point(mouse_pos) and not del_rect.has_point(mouse_pos)
+	draw_panel(rect, "panel_brown", 12.0, Color(0, 0, 0, 0.15 if hover else 0.35))
+	if hover or n == current_slot and not empty:
+		draw_rect(rect.grow(-2), Color(GOLD, 0.9 if hover else 0.45), false, 2.0)
+	var x = rect.position.x + 14
+	var w = rect.size.x - 28
+	draw_text(font, Vector2(x, rect.position.y + 26), "SLOT %d" % n, 15, Color(1, 1, 1, 0.7))
+	if empty:
+		draw_text(font, Vector2(x, rect.position.y + 66), "Empty", 20, Color(1, 1, 1, 0.55),
+			HORIZONTAL_ALIGNMENT_CENTER, w)
+		draw_text(font, Vector2(x, rect.position.y + 94), "Click to start a new game", 13, GOLD,
+			HORIZONTAL_ALIGNMENT_CENTER, w)
+		return
+	if deleting:
+		draw_rect(rect.grow(-4), Color(0.5, 0.05, 0.05, 0.55))
+		draw_multiline_string(font, Vector2(x, rect.position.y + 52), "Click Delete again to erase this save",
+			HORIZONTAL_ALIGNMENT_CENTER, w, 15, 3, Color("#ffb0a8"))
+	else:
+		var level = int(data.get("char_level", 1))
+		var rank = "pawn"
+		for r in RANKS:
+			if level >= RANK_LEVELS[r]:
+				rank = r
+		var cleared_count = 0
+		for c in data.get("cleared", []):
+			if int(c) >= 0:
+				cleared_count += 1
+		draw_text(font, Vector2(x, rect.position.y + 56), "Lv %d %s" % [level, rank.capitalize()], 20, Color.WHITE)
+		draw_text(font, Vector2(x, rect.position.y + 78), "%d of %d levels cleared" % [cleared_count, level_count],
+			13, Color(1, 1, 1, 0.75))
+		# Badges: a gold star for the Flawless badge, otherwise a gold key while the run is still
+		# flawless (gray once it's broken), and a crown for the Dark Queen
+		var by = rect.position.y + 101
+		if bool(data.get("secret_unlocked", false)):
+			draw_colored_polygon(star_points(Vector2(x + 9, by), 9, 4), GOLD)
+		else:
+			var flawless = int(data.get("defeats", 0)) == 0
+			draw_key(Vector2(x + 14, by), 0.9, GOLD if flawless else Color(0.6, 0.6, 0.6, 0.5))
+		if bool(data.get("crown_earned", false)):
+			draw_icon("crown_a", Vector2(x + 44, by - 1), 22)
+	var del_hover = del_rect.has_point(mouse_pos)
+	draw_rect(del_rect, Color(0.55, 0.1, 0.08, 0.95 if del_hover or deleting else 0.6))
+	draw_string(font, del_rect.position + Vector2(0, 16), "Delete", HORIZONTAL_ALIGNMENT_CENTER, del_rect.size.x,
+		13, Color.WHITE)
 
 
 # Achievements row on the title screen (under the subtitle): gold stars once earned, faint ones until then.
 # The Dark Queen stays a mystery ("???") until her tower has appeared.
 func draw_achievements(font: Font, top_left: Vector2, screen: Vector2):
 	var items = [
-		["Flawless Run", has_flawless_badge()],
-		["Defeated the King", cleared.has(FINAL_LEVEL)],
-		["Defeated the Dark Queen" if secret_unlocked else "???", crown_earned],
+		["Flawless Run", any_slot_has("secret_unlocked")],
+		["Defeated the King", any_slot_has("king")],
+		["Defeated the Dark Queen" if any_slot_has("secret_unlocked") else "???", any_slot_has("crown_earned")],
 	]
 	var size = 16
 	var star_r = 9.0
@@ -2840,7 +2987,7 @@ func stat_max(stat: String) -> float:
 		"CRIT":
 			return BASE_LUCK + (MAX_LEVEL - 1) * LUCK_PER_LEVEL
 		"REGEN":
-			return RANK_REGEN["queen"]
+			return regen_at(MAX_LEVEL)
 	return 1.0
 
 
@@ -2941,7 +3088,7 @@ func draw_character_panel(font: Font):
 		["STR", strength(), str(strength()), Color("#e67e22")],
 		["DEF", defense(), str(defense()), Color("#95a5a6")],
 		["CRIT", luck(), "%d%%" % luck(), Color("#f1c40f")],  # chance of a critical hit
-		["REGEN", RANK_REGEN[player_rank()], "+%d" % RANK_REGEN[player_rank()], PLAYER_HP_COLOR],
+		["REGEN", regen_at(char_level), "+%d" % regen_at(char_level), PLAYER_HP_COLOR],
 	]
 	for stat in stats:
 		y += 28
@@ -3034,10 +3181,11 @@ const HELP_LINES = [
 	["End your turn early with the End Turn button, Space, or a right-click.", ""],
 	["Then every enemy moves and attacks.", ""],
 	["", ""],
-	["Win levels to earn XP (replayed levels give 50%). Level up to get stronger.", ""],
+	["Win levels to earn XP (replayed levels give 75%). Level up to get stronger.", ""],
 	["Promotions: Knight at Lv 4, Bishop at Lv 8, Rook at Lv 12, Queen at Lv 15.", "gold"],
 	["Each rank adds new attacks. Bishops and Rooks hit up to 2 enemies in a line; Queens hit them all.", ""],
 	["CRIT is your chance of a critical hit, which deals 1.5x damage. It grows as you level up.", ""],
+	["Tip: enemies block each other's lines. Keep one between you and a Bishop, Rook or Queen.", "gold"],
 	["Do you have what it takes to beat the King?", "gold"],
 	["", ""],
 	["Space = end turn   R = restart   T = outlines   V = moves   M = sound on/off   H = help   Esc = lobby", "dim"],
@@ -3329,7 +3477,9 @@ func player_attack_texts(rank: String) -> Array:
 		var reach = "every enemy in that line" if rule[1] >= 99 else "up to %d enemies in a row" % rule[1]
 		texts.append("Attack along any %s, any distance: hits %s" % [way, reach])
 	if RANK_REGEN[rank] > 0:
-		texts.append("Regen: +%d HP at the start of each turn" % RANK_REGEN[rank])
+		var amount = regen_at(char_level) if rank == player_rank() else RANK_REGEN[rank]
+		var more = " (+2 more every level)" if rank == "queen" and char_level < MAX_LEVEL else ""
+		texts.append("Regen: +%d HP at the start of each turn%s" % [amount, more])
 	return texts
 
 
@@ -3596,7 +3746,7 @@ func draw_enemy_cards(font: Font, body: Rect2):
 			y += 8
 			draw_multiline_string(font, Vector2(x, y + 13), text, HORIZONTAL_ALIGNMENT_LEFT, width, 13, 4, Color.WHITE)
 			y += 16 * ceili(font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x / width) + 2
-	var note = "Enemies hit one target at a time, and other enemies block their lines."
+	var note = "Tip: enemies block each other's lines. Keep one between you and a Bishop, Rook or Queen."
 	if secret_unlocked:
 		note += " The Dark Queen moves and attacks like a Queen."
 	draw_string(font, Vector2(body.position.x, body.end.y + 8), note,
@@ -3786,7 +3936,7 @@ func handle_key(key: Key) -> bool:
 		return true
 
 	if key == KEY_DELETE and OS.is_debug_build():
-		new_game()
+		new_game(current_slot)
 		log_message("[debug] Save erased - new game")
 		return true
 
