@@ -43,7 +43,11 @@ const CREATOR_NAME = "Nathan Rose"   # shown in the credits and on the title scr
 const CREDITS_SPEED = 45.0            # pixels per second the credits scroll
 const PANEL_WIDTH = 300           # character panel on the right side of the screen
 const PANEL_MARGIN = 20
-const ENEMY_TURN_DELAY = 0.35  # seconds before enemies act
+const ENEMY_TURN_DELAY = 0.55  # seconds before enemies act (lets the ENEMY TURN banner show first)
+const AUTO_END_PAUSE = 0.4     # beat after your second action before the turn ends by itself
+const BANNER_TIME = 0.75       # seconds the YOUR TURN / ENEMY TURN banner stays up
+# Player level each level is balanced for (shown in the lobby); key = level index
+const RECOMMENDED_LEVEL = {0: 1, 1: 2, 2: 3, 3: 5, 4: 6, 5: 7, 6: 9, 7: 11, 8: 12, 9: 15, -1: 20}
 const ENEMY_MOVE_TIME = 0.28   # seconds for enemies to slide to their new squares
 const LUNGE_TIME = 0.3         # seconds for an enemy's attack lunge (out and back)
 const ENEMY_PHASE_GAP = 0.15   # short beat between moving and each attack
@@ -235,6 +239,11 @@ var last_fight_abandoned = false
 var confirm_new_game = false
 var buttons: Array = []        # clickable buttons, rebuilt every time the screen is drawn
 var mouse_pos = Vector2.ZERO   # mouse position (local), for button hover effects
+var hover_cell = Vector2i(-1, -1)  # board square under the mouse (for the damage preview)
+var banner_text = ""           # YOUR TURN / ENEMY TURN
+var banner_color = Color.WHITE
+var banner_age = BANNER_TIME   # >= BANNER_TIME means no banner showing
+var turn_serial = 0            # changes every new turn or restart (cancels a pending auto end)
 var lobby_selected = 0         # level picked on the lobby map
 var lobby_notices: Array = []  # unlock messages shown the next time the lobby opens
 var level_infos = {}           # level index -> its JSON data (for the lobby)
@@ -804,6 +813,12 @@ func draw_lobby(font: Font):
 	var tx = info_rect.position.x + 22
 	draw_string(font, Vector2(tx, info_rect.position.y + 38), heading,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 22, GOLD)
+	# Recommended level, right side: green once you're there, orange while you're below it
+	var rec = int(RECOMMENDED_LEVEL.get(lobby_selected, 0))
+	if rec > 0:
+		var rec_color = PLAYER_HP_COLOR if char_level >= rec else Color("#ff9f6b")
+		draw_string(font, Vector2(info_rect.position.x, info_rect.position.y + 38),
+			"Recommended: LV %d" % rec, HORIZONTAL_ALIGNMENT_RIGHT, info_rect.size.x - 22, 16, rec_color)
 	draw_string(font, Vector2(tx, info_rect.position.y + 64), enemy_summary(lobby_selected),
 		HORIZONTAL_ALIGNMENT_LEFT, info_rect.size.x - 44, 15, Color(1, 1, 1, 0.9))
 	draw_string(font, Vector2(tx, info_rect.position.y + 86), level_status_text(lobby_selected),
@@ -1167,6 +1182,8 @@ func reset_level():
 	has_moved = false
 	has_attacked = false
 	turn_number = 1
+	turn_serial += 1
+	banner_age = BANNER_TIME
 	state = "player_turn"
 	messages.clear()
 	reward_lines.clear()
@@ -1490,26 +1507,34 @@ func calc_damage(attack_strength: int, target_defense: int) -> int:
 	return maxi(1, attack_strength - target_defense)
 
 
+# Enemy indices an attack would hit: the whole line (up to its cap) or the one square
+func attack_targets(attack: Dictionary, cell: Vector2i) -> Array:
+	if attack["kind"] == "line":
+		return enemies_on_line(player_pos, attack["dir"]).slice(0, attack["cap"])
+	return [enemy_index_at(cell)]
+
+
+# Damage the player deals to the n-th enemy hit (n > 0 = pierced: half damage)
+func hit_damage(enemy: Dictionary, n: int, crit: bool) -> int:
+	var damage = calc_damage(strength(), enemy["defense"])
+	if crit:
+		damage = roundi(damage * CRIT_MULTIPLIER)
+	if n > 0:
+		damage = maxi(1, roundi(damage / 2.0))  # pierced targets take half
+	return damage
+
+
 func player_attack(cell: Vector2i):
 	var attack = attack_for(cell)
 	if attack.is_empty():
 		return
 
-	var targets = []
-	if attack["kind"] == "line":
-		targets = enemies_on_line(player_pos, attack["dir"]).slice(0, attack["cap"])
-	else:
-		targets = [enemy_index_at(cell)]
-
+	var targets = attack_targets(attack, cell)
 	var crit = randf() * 100.0 < luck()
 	var defeated = []
 	for n in targets.size():
 		var enemy = enemies[targets[n]]
-		var damage = calc_damage(strength(), enemy["defense"])
-		if crit:
-			damage = roundi(damage * CRIT_MULTIPLIER)
-		if n > 0:
-			damage = maxi(1, roundi(damage / 2.0))  # pierced targets take half
+		var damage = hit_damage(enemy, n, crit)
 		enemy["hp"] -= damage
 		if crit:
 			enemy["shake"] = SHAKE_TIME
@@ -1797,6 +1822,7 @@ func end_player_turn():
 	if state != "player_turn":
 		return
 	state = "enemy_turn"
+	show_banner("ENEMY TURN", ENEMY_HP_COLOR)
 	queue_redraw()
 	await get_tree().create_timer(ENEMY_TURN_DELAY).timeout
 	await run_enemy_turn()
@@ -1806,10 +1832,27 @@ func end_player_turn():
 	start_player_turn()
 
 
+func show_banner(text: String, color: Color):
+	banner_text = text
+	banner_color = color
+	banner_age = 0.0
+
+
+# Both actions used: wait a beat so the player sees they're done, then end the turn
+func auto_end_turn():
+	var serial = turn_serial
+	await get_tree().create_timer(AUTO_END_PAUSE).timeout
+	# Skip if the turn already ended (Space), the level restarted, or the fight is over
+	if serial == turn_serial and state == "player_turn" and has_moved and has_attacked and not win_pending:
+		end_player_turn()
+
+
 func start_player_turn():
 	turn_number += 1
+	turn_serial += 1
 	has_moved = false
 	has_attacked = false
+	show_banner("YOUR TURN", GOLD)
 	var regen = regen_at(char_level)
 	if regen > 0 and player_hp < max_hp():
 		var healed = mini(regen, max_hp() - player_hp)
@@ -1837,6 +1880,10 @@ func add_popup(cell: Vector2i, text: String, color: Color):
 func _process(delta):
 	update_music()
 	var animating = false
+
+	if banner_age < BANNER_TIME:
+		banner_age += delta
+		animating = true
 
 	if not popups.is_empty():
 		for p in popups:
@@ -3173,7 +3220,7 @@ const HELP_LINES = [
 	["HOW TO PLAY", "title"],
 	["Defeat every enemy piece on the board to win the level.", ""],
 	["", ""],
-	["Each turn you get one move and one attack, in either order.", ""],
+	["Each turn you get one move and one attack, in either order. Using both ends your turn.", ""],
 	["Yellow squares: where you can move. Click one to move there.", ""],
 	["Red-tinted enemy: in range. Click it to attack.", ""],
 	["Green outlines: squares you can attack right now.", "green"],
@@ -3307,6 +3354,11 @@ func _draw():
 		draw_hp_bar(enemy["pos"], enemy["hp"], enemy["max_hp"], ENEMY_HP_COLOR,
 			center - cell_center(enemy["pos"]))  # the bar travels with the piece
 
+	# Damage preview: hovering an enemy you can attack shows what the hit would do
+	if state == "player_turn" and not has_attacked and not win_pending and pending_confirm == "" \
+			and enemy_index_at(hover_cell) != -1 and not attack_for(hover_cell).is_empty():
+		draw_attack_preview(font)
+
 	# Death animations
 	for death in deaths:
 		draw_death(death)
@@ -3365,6 +3417,10 @@ func _draw():
 			box_w, size, 5, Color(0, 0, 0, popup_color.a))
 		draw_string(font, popup_pos, p["text"], HORIZONTAL_ALIGNMENT_CENTER,
 			box_w, size, popup_color)
+
+	# YOUR TURN / ENEMY TURN banner across the middle of the board
+	if banner_age < BANNER_TIME and (state == "player_turn" or state == "enemy_turn"):
+		draw_turn_banner(font)
 
 	# Victory / defeat overlay
 	if state == "won" or state == "lost":
@@ -3444,6 +3500,40 @@ func _draw():
 	elif show_moves:
 		buttons.clear()
 		draw_moves(font)
+
+
+func draw_turn_banner(font: Font):
+	var t = banner_age / BANNER_TIME
+	var alpha = clampf(minf(t / 0.15, (1.0 - t) / 0.35), 0.0, 1.0)  # quick fade in, slower fade out
+	var board_px = Vector2(board_width * TILE_SIZE, layout.size() * TILE_SIZE)
+	var strip = Rect2(Vector2(-40, board_px.y / 2 - 32), Vector2(board_px.x + 80, 64))
+	draw_rect(strip, Color(0, 0, 0, 0.6 * alpha))
+	draw_line(strip.position, Vector2(strip.end.x, strip.position.y), Color(banner_color, alpha), 2.0)
+	draw_line(Vector2(strip.position.x, strip.end.y), strip.end, Color(banner_color, alpha), 2.0)
+	var text_pos = strip.position + Vector2(0, 45)
+	draw_string_outline(font, text_pos, banner_text, HORIZONTAL_ALIGNMENT_CENTER,
+		strip.size.x, 36, 6, Color(0, 0, 0, 0.8 * alpha))
+	draw_string(font, text_pos, banner_text, HORIZONTAL_ALIGNMENT_CENTER,
+		strip.size.x, 36, Color(banner_color, alpha))
+
+
+# Outlines every enemy the hovered attack would hit, with its damage (or KO) above it.
+# Shows normal damage; a critical hit deals more.
+func draw_attack_preview(font: Font):
+	var attack = attack_for(hover_cell)
+	var targets = attack_targets(attack, hover_cell)
+	for n in targets.size():
+		var enemy = enemies[targets[n]]
+		var damage = hit_damage(enemy, n, false)
+		var lethal = damage >= enemy["hp"]
+		var color = GOLD if lethal else Color.WHITE
+		var r = cell_rect(enemy["pos"])
+		draw_rect(r.grow(-2), color, false, 3.0)
+		var tag = Rect2(Vector2(r.position.x + 8, r.position.y - 22), Vector2(TILE_SIZE - 16, 20))
+		draw_rect(tag, Color(0, 0, 0, 0.8))
+		draw_rect(tag, color, false, 1.5)
+		draw_string(font, tag.position + Vector2(0, 15), "KO" if lethal else "-%d" % damage,
+			HORIZONTAL_ALIGNMENT_CENTER, tag.size.x, 15, color)
 
 
 # =====================================================================
@@ -3771,6 +3861,12 @@ func _unhandled_input(event):
 		mouse_pos = to_local(event.position)
 		if state != "player_turn" and state != "enemy_turn":
 			queue_redraw()
+		else:
+			var cell = cell_from_position(mouse_pos)
+			if cell != hover_cell:
+				hover_cell = cell
+				if state == "player_turn":  # redraw only when the damage preview could change
+					queue_redraw()
 		return
 
 	if win_pending:
@@ -3959,6 +4055,7 @@ func handle_click(cell: Vector2i):
 		play_sfx("move")
 	queue_redraw()
 
-	# Both actions used: end the turn automatically
-	if state == "player_turn" and has_moved and has_attacked:
-		end_player_turn()
+	# Both actions used: end the turn automatically (after a short beat).
+	# Not when that attack won the level: the victory screen is coming instead.
+	if state == "player_turn" and has_moved and has_attacked and not win_pending:
+		auto_end_turn()
