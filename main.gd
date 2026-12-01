@@ -43,9 +43,9 @@ const CREATOR_NAME = "Nathan Rose"   # shown in the credits and on the title scr
 const CREDITS_SPEED = 45.0            # pixels per second the credits scroll
 const PANEL_WIDTH = 300           # character panel on the right side of the screen
 const PANEL_MARGIN = 20
-const ENEMY_TURN_DELAY = 0.55  # seconds before enemies act (lets the ENEMY TURN banner show first)
+const ENEMY_TURN_DELAY = 0.4   # seconds before enemies act
 const AUTO_END_PAUSE = 0.4     # beat after your second action before the turn ends by itself
-const BANNER_TIME = 0.75       # seconds the YOUR TURN / ENEMY TURN banner stays up
+const BANNER_TIME = 0.9        # seconds the YOUR TURN / ENEMY TURN banner stays up
 # Player level each level is balanced for (shown in the lobby); key = level index
 const RECOMMENDED_LEVEL = {0: 1, 1: 2, 2: 3, 3: 5, 4: 6, 5: 7, 6: 9, 7: 11, 8: 12, 9: 15, -1: 20}
 const ENEMY_MOVE_TIME = 0.28   # seconds for enemies to slide to their new squares
@@ -3418,7 +3418,7 @@ func _draw():
 		draw_string(font, popup_pos, p["text"], HORIZONTAL_ALIGNMENT_CENTER,
 			box_w, size, popup_color)
 
-	# YOUR TURN / ENEMY TURN banner across the middle of the board
+	# YOUR TURN / ENEMY TURN banner at the top of the screen
 	if banner_age < BANNER_TIME and (state == "player_turn" or state == "enemy_turn"):
 		draw_turn_banner(font)
 
@@ -3502,19 +3502,21 @@ func _draw():
 		draw_moves(font)
 
 
+# YOUR TURN / ENEMY TURN banner centered at the top of the screen, above the
+# status lines, so it never covers the pieces
 func draw_turn_banner(font: Font):
 	var t = banner_age / BANNER_TIME
 	var alpha = clampf(minf(t / 0.15, (1.0 - t) / 0.35), 0.0, 1.0)  # quick fade in, slower fade out
-	var board_px = Vector2(board_width * TILE_SIZE, layout.size() * TILE_SIZE)
-	var strip = Rect2(Vector2(-40, board_px.y / 2 - 32), Vector2(board_px.x + 80, 64))
+	var board_w = board_width * TILE_SIZE
+	var strip = Rect2(Vector2(0, 4 - BOARD_TOP), Vector2(board_w, 40))  # screen y 4 to 44
 	draw_rect(strip, Color(0, 0, 0, 0.6 * alpha))
 	draw_line(strip.position, Vector2(strip.end.x, strip.position.y), Color(banner_color, alpha), 2.0)
 	draw_line(Vector2(strip.position.x, strip.end.y), strip.end, Color(banner_color, alpha), 2.0)
-	var text_pos = strip.position + Vector2(0, 45)
+	var text_pos = strip.position + Vector2(0, 30)
 	draw_string_outline(font, text_pos, banner_text, HORIZONTAL_ALIGNMENT_CENTER,
-		strip.size.x, 36, 6, Color(0, 0, 0, 0.8 * alpha))
+		strip.size.x, 28, 5, Color(0, 0, 0, 0.8 * alpha))
 	draw_string(font, text_pos, banner_text, HORIZONTAL_ALIGNMENT_CENTER,
-		strip.size.x, 36, Color(banner_color, alpha))
+		strip.size.x, 28, Color(banner_color, alpha))
 
 
 # Outlines every enemy the hovered attack would hit, with its damage (or KO) above it.
