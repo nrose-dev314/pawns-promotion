@@ -4,7 +4,7 @@ A chess tactics RPG. Start as a humble Pawn and fight your way through ten handc
 
 **[Play it in your browser on itch.io](https://nathanrosedev.itch.io/pawns-promotion)** (best played on a computer)
 
-![The Queen facing the King on the final board](screenshots/boss_king.png)
+![A level 20 Queen mid-battle, with the character panel on the right](screenshots/battle.png)
 
 ## How it plays
 
@@ -19,8 +19,9 @@ A chess tactics RPG. Start as a humble Pawn and fight your way through ten handc
 
 | | |
 |---|---|
-| ![The title screen with the promotion arch](screenshots/title.png) | ![The war room lobby map](screenshots/lobby.png) |
-| ![A Knight battle on the stone board](screenshots/battle.png) | ![The promotion card after becoming a Bishop](screenshots/promotion.png) |
+| ![The title screen with the promotion arch, save slots and achievements](screenshots/title.png) | ![The war room lobby map with a level selected](screenshots/lobby.png) |
+
+![The Moves & Attacks card showing how every enemy moves and attacks](screenshots/moves.png)
 
 ## Under the hood
 

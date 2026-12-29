@@ -50,10 +50,19 @@ func arch_even_points(count: int) -> Array:
 	return result
 
 
+## The background art stretches to fill the window, so the arch stretches with it.
+## Otherwise the pieces drift off the banners when the window isn't 16:9.
+func background_stretch() -> Vector2:
+	var base = Vector2(ProjectSettings.get_setting("display/window/size/viewport_width"),
+		ProjectSettings.get_setting("display/window/size/viewport_height"))
+	return game.get_viewport_rect().size / base
+
+
 func draw_promotion_arch(offset: Vector2) -> void:
+	var stretch = background_stretch()
 	var path = PackedVector2Array()
 	for k in 61:
-		path.append(offset + arch_point(k / 60.0))
+		path.append(offset + arch_point(k / 60.0) * stretch)
 	game.draw_polyline(path, Color(game.GOLD, 0.8), 3.0, true)
 
 	var points = arch_even_points(ChessRules.RANKS.size())
@@ -62,7 +71,7 @@ func draw_promotion_arch(offset: Vector2) -> void:
 		var reveal = clampf((game.title_time - i * ARCH_REVEAL_DELAY) / 0.3, 0.0, 1.0)
 		if reveal <= 0.0:
 			continue
-		var center = offset + points[i]
+		var center = offset + points[i] * stretch
 		var size = (56.0 + t * 50.0) * (0.85 + 0.15 * reveal)
 		var glow = (0.15 + t * 0.45) * reveal
 		if i == ChessRules.RANKS.size() - 1 and game.title_time > ChessRules.RANKS.size() * ARCH_REVEAL_DELAY:

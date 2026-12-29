@@ -230,7 +230,7 @@ func draw_lobby(font: Font) -> void:
 		game.draw_rect(Rect2(Vector2.ZERO, screen), Color(0, 0, 0, 0.6))
 		# The message wraps onto as many lines as it needs, and the box grows to fit
 		var text_w = 612.0
-		var text_lines = ceili(font.get_string_size(game.lobby_notices[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x / (text_w - 40))
+		var text_lines = game.wrapped_lines(font, game.lobby_notices[0], text_w, 20)
 		var box_h = 130.0 + 28.0 * text_lines
 		var box = Rect2(Vector2(screen.x / 2 - 330, screen.y / 2 - box_h / 2), Vector2(660, box_h))
 		game.draw_panel(box, "panel_beige", 16.0)

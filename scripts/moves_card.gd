@@ -225,7 +225,7 @@ func draw_player_card(font: Font, body: Rect2) -> void:
 		var text_w = width - (tx - x)
 		game.draw_multiline_string(font, Vector2(tx, y), text, HORIZONTAL_ALIGNMENT_LEFT, text_w, 17, 3,
 			game.GOLD.lightened(0.4) if is_new else Color.WHITE)
-		var wraps = ceili(font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x / text_w)
+		var wraps = game.wrapped_lines(font, text, text_w, 17)
 		y += 22 * (wraps - 1)
 	# Legend under the mini board
 	draw_moves_legend(font, Vector2(body.position.x, body.position.y + 20 + cs * (MINI_RADIUS * 2 + 1) + 22),
@@ -270,7 +270,8 @@ func draw_enemy_cards(font: Font, body: Rect2) -> void:
 	if here.has("dark_queen") and not here.has("queen"):
 		here.append("queen")  # she uses the Queen's card
 	var keys = ENEMY_CARD_ORDER
-	var card_size = Vector2((body.size.x - 40) / 3, (body.size.y - 16) / 2)
+	# Cards stop 14px short of the body so the tip line below has room
+	var card_size = Vector2((body.size.x - 40) / 3, (body.size.y - 16 - 14) / 2)
 	var cs = 17.0
 	for i in keys.size():
 		var key: String = keys[i]
@@ -298,9 +299,10 @@ func draw_enemy_cards(font: Font, body: Rect2) -> void:
 		for text in rows:
 			y += 8
 			game.draw_multiline_string(font, Vector2(x, y + 13), text, HORIZONTAL_ALIGNMENT_LEFT, width, 13, 4, Color.WHITE)
-			y += 16 * ceili(font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x / width) + 2
+			# Measure the wrapped text so the next row starts below it
+			y += font.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, width, 13).y + 2
 	var note = "Tip: enemies block each other's lines. Keep one between you and a Bishop, Rook or Queen."
-	if game.secret_unlocked:
-		note += " The Dark Queen moves and attacks like a Queen."
+	if game.secret_unlocked:  # one line only: the line below this one is the controls hint
+		note = "Tip: enemies block each other's lines. Keep one between you and a Bishop, Rook, Queen or Dark Queen."
 	game.draw_string(font, Vector2(body.position.x, body.end.y + 8), note,
 		HORIZONTAL_ALIGNMENT_CENTER, body.size.x, 14, Color(1, 1, 1, 0.65))

@@ -1499,6 +1499,12 @@ func piece_polygons(type: String, size_mult: float) -> Array:
 	return PieceShapes.polygons(type, TILE_SIZE / 64.0 * size_mult)
 
 
+# How many lines this text takes when wrapped to the given width
+func wrapped_lines(font: Font, text: String, width: float, size: int) -> int:
+	var height = font.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, width, size).y
+	return maxi(1, roundi(height / font.get_height(size)))
+
+
 func faded(color: Color, alpha: float) -> Color:
 	var c = color
 	c.a = alpha
